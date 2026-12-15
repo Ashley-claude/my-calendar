@@ -1172,7 +1172,12 @@ function toggleThemePanel() {
   pop.innerHTML = `<div class="popover"><h3>色系</h3>
     <div class="themes">${THEMES.map(x => `<button class="th ${x.id === t ? 'on' : ''}" data-theme-pick="${x.id}"><span class="sws">${x.sw.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${x.name}</b></button>`).join('')}</div>
     <h3>深淺色</h3>
-    <div class="modes">${[['light', '淺色'], ['dark', '深色'], ['auto', '跟隨系統']].map(([v, l]) => `<button class="${v === m ? 'on' : ''}" data-mode-pick="${v}">${l}</button>`).join('')}</div></div>`;
+    <div class="modes">${[['light', '淺色'], ['dark', '深色'], ['auto', '跟隨系統']].map(([v, l]) => `<button class="${v === m ? 'on' : ''}" data-mode-pick="${v}">${l}</button>`).join('')}</div>
+    <h3 style="margin-top:16px">Google 連線</h3>
+    ${scriptConn()
+      ? '<div class="conn ok">已連上小幫手 ✓　不用再登入</div>'
+      : `<div class="conn"><input id="conncode" placeholder="貼上連線碼" autocomplete="off"><button class="btn primary" data-act="save-conn">連線</button></div>`}
+    </div>`;
 }
 
 function toggleCalendars() {
@@ -1278,6 +1283,12 @@ document.addEventListener('click', e => {
     case 'notify': return toggleNotify();
     case 'calendars': return toggleCalendars();
     case 'theme': return toggleThemePanel();
+    case 'save-conn': {
+      const v = ($('#conncode')?.value || '').trim().replace(/^.*#connect=/, '');
+      if (!v) return;
+      location.hash = 'connect=' + v;      // 交給啟動時的連線連結處理
+      return location.reload();
+    }
     case 'today-panel': if (S.cursor.getMonth() !== new Date().getMonth()) go(0); return openDay(ymd(new Date()));
     case 'close-drawer': return closeDrawer();
   }

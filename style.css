@@ -797,3 +797,6 @@ body.widget .ag:hover .del { opacity: 1; }
 }
 .quick .nlp b { color: var(--accent); font-weight: 500; font-family: var(--disp); }
 .quick .nlp i { font-style: normal; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.conn { display: flex; gap: 8px; align-items: center; }
+.conn input { flex: 1; min-width: 0; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); padding: 0 12px; font: 13px var(--sans); }
+.conn.ok { font-size: 13px; color: color-mix(in oklab, #3c8f6b 85%, var(--ink)); padding: 6px 4px; }
