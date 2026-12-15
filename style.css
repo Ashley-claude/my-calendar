@@ -765,3 +765,25 @@ body[data-view=week] .grid { display: block; position: relative; overflow: hidde
 }
 #authpill span { display: inline-block; font-size: 15px; }
 #authpill.busy span { animation: spin .9s linear infinite; }
+
+/* ═════════ 今日小視窗（today.html） ═════════ */
+body.widget .app, body.widget .scrim { display: none; }
+body.widget .sheet, body.widget #drawer .sheet {
+  inset: 8px; top: 8px; right: 8px; bottom: 8px; left: 8px; width: auto; height: auto;
+  transform: none; transition: none; border-radius: 22px;
+}
+body.widget .sheet header { padding: 20px 20px 12px; }
+body.widget .sheet .wd { font-size: 20px; }
+body.widget .sheet .dd { font-size: 54px; }
+body.widget .quick { padding: 0 16px 8px; }
+body.widget .quick .kt { left: 24px; }
+body.widget .quick kbd { right: 28px; }
+body.widget .list { padding: 2px 8px 18px; }
+body.widget .ag { grid-template-columns: 46px 3px minmax(0, 1fr) auto auto; gap: 0 11px; padding: 9px 10px; }
+body.widget .ag .when b { font-size: 14px; }
+body.widget a.x { display: grid; place-items: center; text-decoration: none; font-size: 16px; }
+@media (max-width: 720px) {
+  body.widget .sheet { inset: 0; border-radius: 0; height: auto; }
+}
+body.widget .ag .del { opacity: 0; }
+body.widget .ag:hover .del { opacity: 1; }

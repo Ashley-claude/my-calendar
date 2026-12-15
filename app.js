@@ -314,11 +314,12 @@ class DemoStore {
 
 /* ═════════ 狀態 ═════════ */
 const now0 = new Date();
+const WIDGET = document.body.classList.contains('widget');   // today.html：只顯示今天
 const S = {
   mode: CFG.googleClientId ? 'google' : 'demo',
   store: null,
   cursor: new Date(now0.getFullYear(), now0.getMonth(), 1),
-  view: localStorage.getItem('mycal-view') === 'week' ? 'week' : 'month',
+  view: WIDGET || localStorage.getItem('mycal-view') === 'week' ? 'week' : 'month',
   weekStart: addDays(startOfDay(now0), -now0.getDay()),
   calendars: [],
   hidden: new Set(JSON.parse(localStorage.getItem(LS.hidden) || '[]')),
@@ -379,7 +380,7 @@ function renderTitle() {
     rg = `<span class="rg">${MON3[a.getMonth()]} ${a.getDate()} – ${a.getMonth() === b.getMonth() ? '' : MON3[b.getMonth()] + ' '}${b.getDate()}</span>`;
   }
   $('#title').innerHTML = `<span class="m">${MONTHS[ref.getMonth()]}</span><span class="y">${ref.getFullYear()}</span>${rg}`;
-  document.title = `${MONTHS[ref.getMonth()]} ${ref.getFullYear()} · 我的日曆`;
+  document.title = WIDGET ? 'Today' : `${MONTHS[ref.getMonth()]} ${ref.getFullYear()} · 我的日曆`;
   document.querySelectorAll('.vseg .btn').forEach(b => b.classList.toggle('on', b.dataset.act === 'view-' + S.view));
   document.body.dataset.view = S.view;
   const t = new Date();
@@ -738,7 +739,14 @@ function openDay(dateStr) {
   $('#drawer').classList.add('open');
   setTimeout(() => $('#sheet .quick input')?.focus(), 250);
 }
-function closeDrawer() { $('#drawer').classList.remove('open'); S.openDay = null; }
+function closeDrawer() { if (WIDGET) return; $('#drawer').classList.remove('open'); S.openDay = null; }
+function showToday() {                         // 小視窗：永遠顯示今天
+  const t = new Date();
+  S.weekStart = addDays(startOfDay(t), -t.getDay());
+  S.openDay = ymd(t);
+  $('#drawer').classList.add('open');
+  renderDrawer();
+}
 
 function renderDrawer() {
   const d = parseYmd(S.openDay);
@@ -805,7 +813,9 @@ function renderDrawer() {
         <div class="dd">${d.getDate()}</div>
         <div class="dm">${MONTHS[d.getMonth()]} ${d.getFullYear()}</div>
       </div>
-      <div class="hr">${total ? ring : ''}<button class="x" data-act="close-drawer" aria-label="關閉">✕</button></div>
+      <div class="hr">${total ? ring : ''}${WIDGET
+        ? '<a class="x" href="./" target="_blank" rel="noopener" title="打開完整日曆" aria-label="打開完整日曆">↗</a>'
+        : '<button class="x" data-act="close-drawer" aria-label="關閉">✕</button>'}</div>
     </header>
     <form class="quick" data-date="${S.openDay}">
       <button type="button" class="kt ${pv ? 'pv' : ''}" data-kind-toggle title="點一下切換工作／私人">${pv ? '私人' : '工作'}</button>
@@ -1341,6 +1351,7 @@ async function boot() {
   const w = writableCals();
   if (!w.some(c => c.id === S.defaultCal)) S.defaultCal = (w.find(c => c.primary) || w[0])?.id || null;
   renderChips();
+  if (WIDGET) showToday();
   renderGrid(true);
   await reload({ animate: false });
   paintBell();
@@ -1396,11 +1407,16 @@ async function start() {
   else if (localStorage.getItem('mycal-signed')) {
     // 登入過、只是憑證過期：先秀上次的畫面，點一下就續期
     S.needAuth = true;
-    if (loadCache()) { renderChips(); renderGrid(true); paintBell(); }
+    if (loadCache()) { renderChips(); if (WIDGET) showToday(); renderGrid(true); paintBell(); }
     showAuthPill();
   }
   else showGate('連上之後，這裡的待辦會跟你的 Google 日曆、手機同步。');
 }
+
+// 小視窗過了午夜自動換到新的一天
+setInterval(() => { if (WIDGET && S.booted && S.openDay !== ymd(new Date())) { showToday(); reload(); } }, 60e3);
+// 安裝成 App 用的離線殼層
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 start();
 })();
