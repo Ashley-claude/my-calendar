@@ -651,3 +651,9 @@ main {
 .ag.meet:hover .go { opacity: 1; }
 .sheet footer { display: none; }
 @media (max-width: 720px) { .ag .del { opacity: 1; } }
+
+/* 星期列：淡色底＋深色字（跟著色系） */
+.dow { background: color-mix(in oklab, var(--accent) 17%, color-mix(in oklab, var(--paper) 60%, transparent)); border-bottom-color: color-mix(in oklab, var(--accent) 16%, transparent); }
+.dow span { color: color-mix(in oklab, var(--accent) 80%, var(--ink)); font-weight: 500; border-right-color: color-mix(in oklab, var(--accent) 10%, transparent); }
+.dow span:first-child, .dow span:last-child { color: color-mix(in oklab, var(--accent) 55%, var(--mute)); }
+[data-mode=dark] .dow { background: color-mix(in oklab, var(--accent) 14%, transparent); }
