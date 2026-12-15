@@ -1,0 +1,925 @@
+(() => {
+'use strict';
+
+/* ═════════ 設定 ═════════ */
+const CFG = window.CAL_CONFIG || {};
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const DONE = '✓ ';                  // 完成 = 標題前加 ✓（Google 日曆、AI 都看得到）
+const LS = {
+  hidden: 'mycal-hidden', def: 'mycal-default', token: 'mycal-token',
+  notify: 'mycal-notify', sent: 'mycal-sent', demo: 'mycal-demo-v1',
+};
+// Google 日曆的 11 種事件顏色（colorId → 色碼）
+const GCOLORS = {
+  1: '#7986cb', 2: '#33b679', 3: '#8e24aa', 4: '#e67c73', 5: '#f6bf26', 6: '#f4511e',
+  7: '#039be5', 8: '#616161', 9: '#3f51b5', 10: '#0b8043', 11: '#d50000',
+};
+// 任務狀態 = Google 事件顏色
+const STATUSES = [
+  { id: null, label: '預設' },
+  { id: '7', label: '工作' },
+  { id: '5', label: '進行中' },
+  { id: '6', label: '重要' },
+  { id: '11', label: '緊急' },
+  { id: '3', label: '等回覆' },
+  { id: '2', label: '私人' },
+  { id: '8', label: '暫緩' },
+];
+const REPEATS = [
+  { v: '', label: '不重複' },
+  { v: 'DAILY', label: '每天' },
+  { v: 'WEEKDAYS', label: '每個工作日（週一到週五）' },
+  { v: 'WEEKLY', label: '每週（同一個星期幾）' },
+  { v: 'MONTHLY', label: '每月（同一天）' },
+  { v: 'YEARLY', label: '每年' },
+];
+const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const WD = ['日', '一', '二', '三', '四', '五', '六'];
+
+/* ═════════ 小工具 ═════════ */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const compact = d => ymd(d).replace(/-/g, '');
+const parseYmd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dayDiff = (a, b) => Math.round((startOfDay(b) - startOfDay(a)) / 864e5);
+const hm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const md = d => `${d.getMonth() + 1}/${d.getDate()}`;
+const withTime = (d, t) => { const [h, m] = t.split(':').map(Number); const x = startOfDay(d); x.setHours(h, m || 0); return x; };
+const statusOf = id => STATUSES.find(s => s.id === (id || null)) || { id, label: '自訂色' };
+
+function lastDay(ev) {
+  const s = startOfDay(ev.start);
+  let e;
+  if (ev.allDay) e = addDays(startOfDay(ev.end), -1);
+  else {
+    e = startOfDay(ev.end);
+    if (ev.end.getTime() === e.getTime() && ev.end > ev.start) e = addDays(e, -1);
+  }
+  return e < s ? s : e;
+}
+
+function fromGoogle(g, calendarId) {
+  const allDay = !!g.start.date;
+  const start = allDay ? parseYmd(g.start.date) : new Date(g.start.dateTime);
+  const end = allDay ? parseYmd(g.end.date) : new Date(g.end.dateTime);
+  let title = g.summary || '（無標題）';
+  let done = false;
+  if (/^✓\s?/.test(title)) { done = true; title = title.replace(/^✓\s?/, ''); }
+  return {
+    key: calendarId + '|' + g.id, id: g.id, calendarId,
+    recurringEventId: g.recurringEventId || null,
+    title, done, allDay, start, end, colorId: g.colorId || null,
+  };
+}
+function gTimes(allDay, start, end) {
+  return allDay
+    ? { start: { date: ymd(start) }, end: { date: ymd(end) } }
+    : { start: { dateTime: start.toISOString(), timeZone: TZ }, end: { dateTime: end.toISOString(), timeZone: TZ } };
+}
+
+function buildRule(kind, start, until, allDay) {
+  let r = 'RRULE:';
+  switch (kind) {
+    case 'DAILY': r += 'FREQ=DAILY'; break;
+    case 'WEEKDAYS': r += 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'; break;
+    case 'WEEKLY': r += 'FREQ=WEEKLY;BYDAY=' + BYDAY[start.getDay()]; break;
+    case 'MONTHLY': r += 'FREQ=MONTHLY;BYMONTHDAY=' + start.getDate(); break;
+    case 'YEARLY': r += 'FREQ=YEARLY'; break;
+    default: return null;
+  }
+  if (until) { const u = parseYmd(until); r += ';UNTIL=' + compact(u) + (allDay ? '' : 'T235959Z'); }
+  return r;
+}
+function parseRule(rec) {
+  const line = (rec || []).find(l => l.startsWith('RRULE:'));
+  if (!line) return { kind: '', until: '', p: null };
+  const p = Object.fromEntries(line.slice(6).split(';').map(kv => kv.split('=')));
+  let kind = 'CUSTOM';
+  const simple = !p.INTERVAL && !p.COUNT;
+  if (simple && p.FREQ === 'DAILY' && !p.BYDAY) kind = 'DAILY';
+  else if (simple && p.FREQ === 'WEEKLY' && p.BYDAY === 'MO,TU,WE,TH,FR') kind = 'WEEKDAYS';
+  else if (simple && p.FREQ === 'WEEKLY' && (!p.BYDAY || !p.BYDAY.includes(','))) kind = 'WEEKLY';
+  else if (simple && p.FREQ === 'MONTHLY' && !p.BYDAY) kind = 'MONTHLY';
+  else if (simple && p.FREQ === 'YEARLY') kind = 'YEARLY';
+  const until = p.UNTIL ? `${p.UNTIL.slice(0, 4)}-${p.UNTIL.slice(4, 6)}-${p.UNTIL.slice(6, 8)}` : '';
+  return { kind, until, p, line };
+}
+// 重複方式沒改時，保留原本的規則（只更新「重複到」），避免把每週五改成別天
+function ruleFor(kind, rule, start, until, allDay) {
+  if (rule && rule.line && kind === rule.kind) {
+    const parts = rule.line.slice(6).split(';').filter(x => !x.startsWith('UNTIL='));
+    if (until) parts.push('UNTIL=' + compact(parseYmd(until)) + (allDay ? '' : 'T235959Z'));
+    return 'RRULE:' + parts.join(';');
+  }
+  return buildRule(kind, start, until, allDay);
+}
+
+/* ═════════ 資料層：Google 日曆 ═════════ */
+class AuthError extends Error {}
+class GoogleStore {
+  constructor() { this.token = null; }
+  setToken(t) { this.token = t; }
+  async api(path, opts = {}) {
+    const res = await fetch('https://www.googleapis.com/calendar/v3' + path, {
+      ...opts,
+      headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/json' },
+    });
+    if (res.status === 401) throw new AuthError('expired');
+    if (!res.ok) {
+      let msg = res.status + '';
+      try { msg = (await res.json()).error.message; } catch {}
+      throw new Error(msg);
+    }
+    return res.status === 204 ? null : res.json();
+  }
+  async listCalendars() {
+    const r = await this.api('/users/me/calendarList?minAccessRole=reader&maxResults=250');
+    return r.items.map(c => ({
+      id: c.id, name: c.summaryOverride || c.summary, color: c.backgroundColor,
+      writable: c.accessRole === 'owner' || c.accessRole === 'writer', primary: !!c.primary,
+    }));
+  }
+  async listEvents(calIds, min, max) {
+    const all = await Promise.all(calIds.map(async id => {
+      const out = [];
+      let pageToken = '';
+      do {
+        const q = new URLSearchParams({
+          timeMin: min.toISOString(), timeMax: max.toISOString(),
+          singleEvents: 'true', orderBy: 'startTime', maxResults: '2500',
+        });
+        if (pageToken) q.set('pageToken', pageToken);
+        const r = await this.api(`/calendars/${encodeURIComponent(id)}/events?${q}`);
+        for (const g of r.items || []) if (g.status !== 'cancelled' && g.start) out.push(fromGoogle(g, id));
+        pageToken = r.nextPageToken || '';
+      } while (pageToken);
+      return out;
+    }));
+    return all.flat();
+  }
+  get(cal, id) { return this.api(`/calendars/${encodeURIComponent(cal)}/events/${encodeURIComponent(id)}`); }
+  create(cal, body) { return this.api(`/calendars/${encodeURIComponent(cal)}/events`, { method: 'POST', body: JSON.stringify(body) }); }
+  patch(cal, id, body) { return this.api(`/calendars/${encodeURIComponent(cal)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }); }
+  remove(cal, id) { return this.api(`/calendars/${encodeURIComponent(cal)}/events/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
+}
+
+/* ═════════ 資料層：示範模式（存在瀏覽器裡，行為模仿 Google） ═════════ */
+class DemoStore {
+  constructor() {
+    try { this.d = JSON.parse(localStorage.getItem(LS.demo)); } catch { this.d = null; }
+    if (!this.d) { this.d = this.seed(); this.save(); }
+  }
+  save() { localStorage.setItem(LS.demo, JSON.stringify(this.d)); }
+  uid() { return 'd' + Math.random().toString(36).slice(2, 10); }
+  seed() {
+    const t = startOfDay(new Date());
+    const day = (off, title, cal, x = {}) => ({ id: this.uid(), calendarId: cal, summary: title, start: { date: ymd(addDays(t, off)) }, end: { date: ymd(addDays(t, off + 1)) }, ...x });
+    const at = (off, h, title, cal, x = {}) => {
+      const s = addDays(t, off); s.setHours(h, 0);
+      return { id: this.uid(), calendarId: cal, summary: title, start: { dateTime: s.toISOString() }, end: { dateTime: new Date(+s + 36e5).toISOString() }, ...x };
+    };
+    return {
+      overrides: {},
+      events: [
+        day(0, '整理月報', 'work', { colorId: '5' }),
+        at(0, 14, '週會', 'work'),
+        day(0, '✓ 回覆廠商信', 'work'),
+        day(1, 'IP 提案初稿', 'work', { colorId: '11' }),
+        { ...day(-2, '線上課程', 'life'), end: { date: ymd(addDays(t, 1)) } },
+        day(2, '買牛奶', 'life'),
+        day(-1, '繳房租', 'life', { colorId: '6' }),
+        at(3, 19, '瑜伽課', 'life', { recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + BYDAY[addDays(t, 3).getDay()]] }),
+        day(-6, '寫週報', 'work', { colorId: '7', recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=FR'] }),
+        day(5, '設計素材', 'work', { colorId: '3' }),
+        day(-4, '家庭聚餐', 'life', { colorId: '2' }),
+      ],
+    };
+  }
+  async listCalendars() {
+    return [
+      { id: 'work', name: '工作', color: '#5b7fa6', writable: true, primary: true },
+      { id: 'life', name: '生活', color: '#6f8f5f', writable: true, primary: false },
+    ];
+  }
+  async listEvents(calIds, min, max) {
+    const out = [];
+    for (const g of this.d.events) {
+      if (!calIds.includes(g.calendarId)) continue;
+      if (!g.recurrence || !g.recurrence.length) {
+        const e = fromGoogle(g, g.calendarId);
+        if (e.end > min && e.start < max) out.push(e);
+        continue;
+      }
+      const { p } = parseRule(g.recurrence);
+      if (!p) continue;
+      const base = fromGoogle(g, g.calendarId);
+      const durMs = base.end - base.start;
+      const durDays = dayDiff(base.start, base.end);
+      const until = p.UNTIL ? parseYmd(`${p.UNTIL.slice(0, 4)}-${p.UNTIL.slice(4, 6)}-${p.UNTIL.slice(6, 8)}`) : null;
+      const days = p.BYDAY ? p.BYDAY.split(',').map(x => BYDAY.indexOf(x)) : null;
+      const first = startOfDay(base.start);
+      let d = addDays(startOfDay(min), -durDays - 1);
+      if (d < first) d = first;
+      for (; d < max; d = addDays(d, 1)) {
+        if (until && d > until) break;
+        let ok = false;
+        if (p.FREQ === 'DAILY') ok = true;
+        else if (p.FREQ === 'WEEKLY') ok = days ? days.includes(d.getDay()) : d.getDay() === first.getDay();
+        else if (p.FREQ === 'MONTHLY') ok = d.getDate() === (+p.BYMONTHDAY || first.getDate());
+        else if (p.FREQ === 'YEARLY') ok = d.getDate() === first.getDate() && d.getMonth() === first.getMonth();
+        if (!ok) continue;
+        const instId = g.id + '_' + compact(d);
+        const ov = this.d.overrides[instId];
+        if (ov && ov.deleted) continue;
+        let s = new Date(d), e;
+        if (base.allDay) e = addDays(s, durDays);
+        else { s.setHours(base.start.getHours(), base.start.getMinutes()); e = new Date(+s + durMs); }
+        let inst = { ...g, id: instId, recurringEventId: g.id, recurrence: undefined, ...gTimes(base.allDay, s, e) };
+        if (ov) inst = { ...inst, ...ov };
+        const ev = fromGoogle(inst, g.calendarId);
+        if (ev.end > min && ev.start < max) out.push(ev);
+      }
+    }
+    return out;
+  }
+  async get(cal, id) {
+    const m = this.d.events.find(e => e.id === id);
+    if (m) return JSON.parse(JSON.stringify(m));
+    throw new Error('找不到這筆資料');
+  }
+  async create(cal, body) {
+    const ev = { ...JSON.parse(JSON.stringify(body)), id: this.uid(), calendarId: cal };
+    this.d.events.push(ev); this.save(); return ev;
+  }
+  async patch(cal, id, body) {
+    const m = this.d.events.find(e => e.id === id);
+    if (m) {
+      for (const [k, v] of Object.entries(body)) {
+        if (v === null || (k === 'recurrence' && Array.isArray(v) && !v.length)) delete m[k]; else m[k] = v;
+      }
+    } else {
+      this.d.overrides[id] = { ...(this.d.overrides[id] || {}), ...body };
+    }
+    this.save();
+  }
+  async remove(cal, id) {
+    if (this.d.events.some(e => e.id === id)) {
+      this.d.events = this.d.events.filter(e => e.id !== id);
+      for (const k of Object.keys(this.d.overrides)) if (k.startsWith(id + '_')) delete this.d.overrides[k];
+    } else {
+      this.d.overrides[id] = { deleted: true };
+    }
+    this.save();
+  }
+}
+
+/* ═════════ 狀態 ═════════ */
+const now0 = new Date();
+const S = {
+  mode: CFG.googleClientId ? 'google' : 'demo',
+  store: null,
+  cursor: new Date(now0.getFullYear(), now0.getMonth(), 1),
+  calendars: [],
+  hidden: new Set(JSON.parse(localStorage.getItem(LS.hidden) || '[]')),
+  defaultCal: localStorage.getItem(LS.def),
+  events: [],
+  upcoming: [],
+  openDay: null,
+  seq: 0,
+};
+const calById = id => S.calendars.find(c => c.id === id);
+const calColor = ev => calById(ev.calendarId)?.color || '#5b7fa6';
+const colorOf = ev => (ev.colorId && GCOLORS[ev.colorId]) || calColor(ev);
+const findEv = key => S.events.find(e => e.key === key);
+const writableCals = () => S.calendars.filter(c => c.writable);
+
+/* ═════════ 月曆畫面 ═════════ */
+function weeksOf(cursor) {
+  const gs = addDays(cursor, -cursor.getDay());
+  const last = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0);
+  const ge = addDays(last, 6 - last.getDay());
+  return { gs, n: (dayDiff(gs, ge) + 1) / 7 };
+}
+
+function renderTitle() {
+  $('#title').innerHTML = `<span class="y">${S.cursor.getFullYear()}</span><small>年</small>${S.cursor.getMonth() + 1}<small>月</small>`;
+  document.title = `${S.cursor.getFullYear()}年${S.cursor.getMonth() + 1}月 · 我的日曆`;
+}
+
+function sortKey(a, b) {
+  return (b.c1 - b.c0) - (a.c1 - a.c0)
+    || (a.e.done - b.e.done)
+    || (b.e.allDay - a.e.allDay)
+    || (a.e.start - b.e.start)
+    || a.e.title.localeCompare(b.e.title);
+}
+
+function renderGrid(animate = false) {
+  renderTitle();
+  const grid = $('#grid');
+  const { gs, n } = weeksOf(S.cursor);
+  grid.style.setProperty('--weeks', n);
+  const cs = getComputedStyle(grid);
+  const laneH = parseFloat(cs.getPropertyValue('--lane')) || 25;
+  const headH = parseFloat(cs.getPropertyValue('--head')) || 36;
+  const rowH = grid.clientHeight / n;
+  const maxLanes = Math.max(1, Math.floor((rowH - headH - 6) / laneH));
+  const today = startOfDay(new Date());
+  const month = S.cursor.getMonth();
+  const narrow = window.innerWidth <= 720;
+  const shown = S.events.filter(e => !S.hidden.has(e.calendarId));
+
+  let html = '';
+  for (let w = 0; w < n; w++) {
+    const ws = addDays(gs, w * 7);
+    const we = addDays(ws, 7);
+    const items = shown
+      .filter(e => startOfDay(e.start) < we && lastDay(e) >= ws)
+      .map(e => ({ e, c0: Math.max(0, dayDiff(ws, e.start)), c1: Math.min(6, dayDiff(ws, lastDay(e))) }))
+      .sort(sortKey);
+    const lanes = [];
+    for (const it of items) {
+      let l = 0;
+      for (;;) {
+        lanes[l] = lanes[l] || Array(7).fill(false);
+        let free = true;
+        for (let c = it.c0; c <= it.c1; c++) if (lanes[l][c]) { free = false; break; }
+        if (free) { for (let c = it.c0; c <= it.c1; c++) lanes[l][c] = true; it.lane = l; break; }
+        l++;
+      }
+    }
+    const visible = lanes.length <= maxLanes ? lanes.length : maxLanes - 1;
+    const hiddenPerDay = Array(7).fill(0);
+    for (const it of items) if (it.lane >= visible) for (let c = it.c0; c <= it.c1; c++) hiddenPerDay[c]++;
+    const hasMore = hiddenPerDay.some(Boolean);
+
+    let cells = '';
+    for (let c = 0; c < 7; c++) {
+      const d = addDays(ws, c);
+      const cls = ['cell', 'c' + c];
+      if (d.getMonth() !== month) cls.push('out');
+      if (+d === +today) cls.push('today');
+      const label = d.getDate() === 1 && !narrow ? `${d.getMonth() + 1}月1日` : d.getDate();
+      cells += `<div class="${cls.join(' ')}" data-date="${ymd(d)}" style="grid-column:${c + 1};grid-row:1/-1"><span class="num">${label}</span></div>`;
+    }
+    let bars = '';
+    for (const it of items) {
+      if (it.lane >= visible) continue;
+      const e = it.e;
+      const cls = ['bar'];
+      if (e.done) cls.push('done');
+      if (startOfDay(e.start) < ws) cls.push('cl');
+      if (lastDay(e) >= we) cls.push('cr');
+      const tm = !e.allDay && it.c0 === it.c1 ? `<span class="tm">${hm(e.start)}</span>` : '';
+      const src = e.colorId ? `;--src:${calColor(e)}` : '';
+      bars += `<div class="${cls.join(' ')}" draggable="true" data-key="${esc(e.key)}" title="${esc(e.title)}" style="grid-column:${it.c0 + 1}/${it.c1 + 2};grid-row:${it.lane + 2};--c:${colorOf(e)}${src}"><button class="chk" data-act="toggle" aria-label="完成"></button><span class="t">${esc(e.title)}</span>${tm}</div>`;
+    }
+    for (let c = 0; c < 7; c++) {
+      if (hiddenPerDay[c]) bars += `<button class="more" data-date="${ymd(addDays(ws, c))}" style="grid-column:${c + 1};grid-row:${visible + 2}">還有 ${hiddenPerDay[c]} 項</button>`;
+    }
+    const rows = visible + (hasMore ? 1 : 0);
+    const delay = animate ? `animation-delay:${w * 45}ms` : 'animation:none';
+    html += `<div class="week" data-ws="${ymd(ws)}" style="grid-template-rows:var(--head) repeat(${rows},var(--lane)) 1fr;${delay}">${cells}${bars}</div>`;
+  }
+  grid.innerHTML = html;
+}
+
+/* ═════════ 讀取 ═════════ */
+async function reload({ animate = false } = {}) {
+  const seq = ++S.seq;
+  const { gs, n } = weeksOf(S.cursor);
+  setSyncing(true);
+  try {
+    const evs = await S.store.listEvents(S.calendars.map(c => c.id), gs, addDays(gs, n * 7));
+    if (seq !== S.seq) return;
+    S.events = evs;
+    renderGrid(animate);
+    if (S.openDay) renderDrawer();
+  } catch (err) {
+    handleErr(err);
+  } finally {
+    if (seq === S.seq) setSyncing(false);
+  }
+}
+function setSyncing(on) { $('[data-act=sync]').classList.toggle('spin', on); }
+
+function handleErr(err) {
+  console.error(err);
+  if (err instanceof AuthError) {
+    localStorage.removeItem(LS.token);
+    showGate('連線過期了（Google 每小時要重新確認一次），點一下就能繼續。');
+    return;
+  }
+  toast('出錯了：' + err.message);
+}
+
+/* ═════════ 動作 ═════════ */
+async function run(fn, okMsg) {
+  try { await fn(); if (okMsg) toast(okMsg); } catch (err) { handleErr(err); }
+  await reload();
+}
+
+async function toggleDone(ev) {
+  ev.done = !ev.done;                       // 先畫，讓手感即時
+  renderGrid(); if (S.openDay) renderDrawer();
+  try {
+    await S.store.patch(ev.calendarId, ev.id, { summary: (ev.done ? DONE : '') + ev.title });
+  } catch (err) { handleErr(err); }
+  reload();
+}
+
+function copyBody(ev, s, e) {
+  const b = { summary: ev.title, ...gTimes(ev.allDay, s, e) };
+  if (ev.colorId) b.colorId = ev.colorId;
+  return b;
+}
+
+async function moveOrCopy(ev, target, copy) {
+  const delta = dayDiff(ev.start, target);
+  if (!delta && !copy) return;
+  const s = addDays(ev.start, delta), e = addDays(ev.end, delta);
+  if (copy) await run(() => S.store.create(ev.calendarId, copyBody(ev, s, e)), `已複製到 ${md(target)}`);
+  else await run(() => S.store.patch(ev.calendarId, ev.id, gTimes(ev.allDay, s, e)), `已移到 ${md(target)}`);
+}
+
+async function deleteEv(ev) {
+  if (ev.recurringEventId) {
+    const c = await choose('刪除重複的待辦', `「${ev.title}」是重複的待辦，要刪哪些？Google 日曆裡也會一起刪掉。`, [
+      { v: 'this', label: '只刪這一天' },
+      { v: 'all', label: '整個系列都刪', cls: 'danger' },
+      { v: null, label: '取消', cls: 'ghost' },
+    ]);
+    if (!c) return false;
+    await run(() => S.store.remove(ev.calendarId, c === 'all' ? ev.recurringEventId : ev.id), '已刪除');
+    return true;
+  }
+  const body = { summary: (ev.done ? DONE : '') + ev.title, ...gTimes(ev.allDay, ev.start, ev.end) };
+  if (ev.colorId) body.colorId = ev.colorId;
+  S.events = S.events.filter(e => e.key !== ev.key);
+  renderGrid(); if (S.openDay) renderDrawer();
+  try { await S.store.remove(ev.calendarId, ev.id); } catch (err) { handleErr(err); }
+  toast(`已刪除「${ev.title}」`, '復原', () => run(() => S.store.create(ev.calendarId, body), '已復原'));
+  reload();
+  return true;
+}
+
+function parseQuick(text) {
+  const m = text.match(/^(\d{1,2})[:：](\d{2})\s*(.+)$/);
+  if (m && +m[1] < 24 && +m[2] < 60) return { time: `${pad(m[1])}:${m[2]}`, title: m[3].trim() };
+  return { time: null, title: text.trim() };
+}
+async function quickAdd(dateStr, text) {
+  const { time, title } = parseQuick(text);
+  if (!title) return;
+  const d = parseYmd(dateStr);
+  let body;
+  if (time) { const s = withTime(d, time); body = { summary: title, ...gTimes(false, s, new Date(+s + 36e5)) }; }
+  else body = { summary: title, ...gTimes(true, d, addDays(d, 1)) };
+  await run(() => S.store.create(S.defaultCal, body));
+}
+
+/* ═════════ 當日抽屜 ═════════ */
+function eventsOn(d) {
+  return S.events
+    .filter(e => !S.hidden.has(e.calendarId) && startOfDay(e.start) <= d && lastDay(e) >= d)
+    .sort((a, b) => (a.done - b.done) || (b.allDay - a.allDay) || (a.start - b.start));
+}
+function openDay(dateStr) {
+  S.openDay = dateStr;
+  renderDrawer();
+  $('#drawer').classList.add('open');
+  setTimeout(() => $('#sheet .quick input')?.focus(), 250);
+}
+function closeDrawer() { $('#drawer').classList.remove('open'); S.openDay = null; }
+
+function renderDrawer() {
+  const d = parseYmd(S.openDay);
+  const evs = eventsOn(d);
+  const done = evs.filter(e => e.done).length;
+  const keep = document.activeElement?.name === 'q' ? $('#sheet .quick input').value : '';
+  const multi = S.calendars.length > 1;
+  const rows = evs.map((e, i) => {
+    const st = statusOf(e.colorId);
+    const tm = e.allDay ? (dayDiff(e.start, lastDay(e)) ? `${md(e.start)}–${md(lastDay(e))}` : '') : hm(e.start);
+    return `<li class="row ${e.done ? 'done' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${i * 30}ms">
+      <button class="chk" data-act="toggle" aria-label="完成"></button>
+      <span class="dot"></span>
+      <span class="t">${esc(e.title)}${e.recurringEventId ? ' <span class="src">↻</span>' : ''}</span>
+      <span class="meta">
+        ${e.colorId ? `<span class="tag">${esc(st.label)}</span>` : ''}
+        ${multi ? `<span class="src">${esc(calById(e.calendarId)?.name || '')}</span>` : ''}
+        ${tm ? `<span class="tm">${tm}</span>` : ''}
+        <button class="del" data-act="del" title="刪除"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+      </span></li>`;
+  }).join('');
+  $('#sheet').innerHTML = `
+    <header>
+      <div><div class="dd">${d.getDate()}</div><div class="dm">${d.getFullYear()} 年 ${d.getMonth() + 1} 月 · 週${WD[d.getDay()]}</div></div>
+      <button class="x" data-act="close-drawer" aria-label="關閉">✕</button>
+    </header>
+    <form class="quick" data-date="${S.openDay}">
+      <input name="q" placeholder="新增待辦，例：19:00 瑜伽課" autocomplete="off" enterkeyhint="done" value="${esc(keep)}">
+      <button class="btn primary" type="submit">新增</button>
+    </form>
+    <ul class="list">${rows || '<li class="empty">這天還沒有事。<br>在上面打一行、按 Enter 就新增了。</li>'}</ul>
+    <footer><span>${done} / ${evs.length} 完成</span><span class="progress"><i style="width:${evs.length ? done / evs.length * 100 : 0}%"></i></span></footer>`;
+  if (keep) $('#sheet .quick input').focus();
+}
+
+/* ═════════ 編輯視窗 ═════════ */
+function openModal(html) {
+  $('#modal').innerHTML = `<div class="wrap" data-act="close-modal">${html}</div>`;
+  return $('#modal .modal');
+}
+function closeModal() { $('#modal').innerHTML = ''; }
+
+async function openEditor({ ev = null, date = null } = {}) {
+  let master = null, rule = { kind: '', until: '' };
+  if (ev?.recurringEventId) {
+    try { master = await S.store.get(ev.calendarId, ev.recurringEventId); rule = parseRule(master.recurrence); } catch (err) { console.warn(err); }
+  }
+  const base = ev || (() => { const d = date ? parseYmd(date) : startOfDay(new Date()); return { title: '', allDay: true, start: d, end: addDays(d, 1), colorId: null }; })();
+  const sd = startOfDay(base.start), ed = lastDay(base);
+  const st = base.allDay ? '09:00' : hm(base.start);
+  const et = base.allDay ? '10:00' : hm(base.end);
+  const repeatOpts = REPEATS.map(r => `<option value="${r.v}" ${r.v === rule.kind ? 'selected' : ''}>${r.label}</option>`).join('')
+    + (rule.kind === 'CUSTOM' ? '<option value="CUSTOM" selected>自訂（保留原本的設定）</option>' : '');
+  const pills = STATUSES.map(s => `<label class="pill"><input type="radio" name="status" value="${s.id || ''}" ${(base.colorId || null) === s.id ? 'checked' : ''}><span style="--c:${s.id ? GCOLORS[s.id] : (ev ? calColor(ev) : calById(S.defaultCal)?.color || '#5b7fa6')}">${s.label}</span></label>`).join('')
+    + (base.colorId && !STATUSES.some(s => s.id === base.colorId) ? `<label class="pill"><input type="radio" name="status" value="${base.colorId}" checked><span style="--c:${GCOLORS[base.colorId]}">自訂色</span></label>` : '');
+  const calSel = !ev && writableCals().length > 1
+    ? `<label class="f"><span>放在哪個日曆</span><select name="cal">${writableCals().map(c => `<option value="${esc(c.id)}" ${c.id === S.defaultCal ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : '';
+
+  const m = openModal(`<form class="modal" autocomplete="off">
+    <h2>${ev ? '編輯待辦' : '新增待辦'}</h2>
+    <label class="f"><input class="big" type="text" name="title" placeholder="要做什麼？" value="${esc(base.title)}" required></label>
+    ${ev?.recurringEventId ? `<div class="scope"><label class="inline"><input type="radio" name="scope" value="this" checked>只改這一天</label><label class="inline"><input type="radio" name="scope" value="all">整個重複系列</label></div>` : ''}
+    <label class="f inline"><input type="checkbox" name="allDay" ${base.allDay ? 'checked' : ''}>全天（不指定時間）</label>
+    <div class="two">
+      <label class="f"><span>開始日期</span><input type="date" name="sd" value="${ymd(sd)}"></label>
+      <label class="f"><span>結束日期</span><input type="date" name="ed" value="${ymd(ed)}"></label>
+    </div>
+    <div class="two times" ${base.allDay ? 'hidden' : ''}>
+      <label class="f"><span>開始時間</span><input type="time" name="st" value="${st}"></label>
+      <label class="f"><span>結束時間</span><input type="time" name="et" value="${et}"></label>
+    </div>
+    <div class="f"><span>狀態顏色</span><div class="pills">${pills}</div></div>
+    <div class="two">
+      <label class="f"><span>重複</span><select name="repeat">${repeatOpts}</select></label>
+      <label class="f until" ${rule.kind ? '' : 'hidden'}><span>重複到（可不填）</span><input type="date" name="until" value="${rule.until}"></label>
+    </div>
+    ${calSel}
+    <div class="actions">
+      ${ev ? '<button type="button" class="btn danger" data-act="m-del">刪除</button><button type="button" class="btn" data-act="m-copy">複製到其他天</button>' : ''}
+      <span class="grow"></span>
+      <button type="button" class="btn ghost" data-act="close-modal-btn">取消</button>
+      <button type="submit" class="btn primary">儲存</button>
+    </div>
+  </form>`);
+
+  const form = m;
+  form.allDay.addEventListener('change', () => { $('.times', form).hidden = form.allDay.checked; });
+  form.repeat.addEventListener('change', () => { $('.until', form).hidden = !form.repeat.value; });
+  form.sd.addEventListener('change', () => { if (form.ed.value < form.sd.value) form.ed.value = form.sd.value; });
+  if (!ev) setTimeout(() => form.title.focus(), 50);
+
+  $('[data-act=m-del]', form)?.addEventListener('click', async () => { if (await deleteEv(ev)) closeModal(); });
+  $('[data-act=m-copy]', form)?.addEventListener('click', () => openCopy(ev));
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const title = (f.get('title') || '').trim();
+    if (!title) return;
+    const allDay = form.allDay.checked;
+    const sdv = parseYmd(f.get('sd'));
+    let edv = parseYmd(f.get('ed') || f.get('sd'));
+    if (edv < sdv) edv = sdv;
+    let s, en;
+    if (allDay) { s = sdv; en = addDays(edv, 1); }
+    else {
+      s = withTime(sdv, f.get('st') || '09:00');
+      en = withTime(edv, f.get('et') || '10:00');
+      if (en <= s) en = new Date(+s + 36e5);
+    }
+    const colorId = f.get('status') || null;
+    const repeat = f.get('repeat');
+    const until = f.get('until');
+    closeModal();
+
+    if (!ev) {
+      const body = { summary: title, ...gTimes(allDay, s, en) };
+      if (colorId) body.colorId = colorId;
+      const r = buildRule(repeat, s, until, allDay);
+      if (r) body.recurrence = [r];
+      return run(() => S.store.create(f.get('cal') || S.defaultCal, body), '已新增');
+    }
+    if (ev.recurringEventId && f.get('scope') === 'all' && master) {
+      const mb = fromGoogle(master, ev.calendarId);
+      const ms = startOfDay(mb.start);
+      const body = { summary: title, colorId };
+      const ns = allDay ? ms : withTime(ms, f.get('st') || '09:00');
+      const ne = allDay ? addDays(ms, dayDiff(sdv, edv) + 1) : new Date(+ns + (en - s));
+      Object.assign(body, gTimes(allDay, ns, ne));
+      if (repeat === '') body.recurrence = [];
+      else if (repeat !== 'CUSTOM' || until !== rule.until) body.recurrence = [ruleFor(repeat, rule, ms, until, allDay)];
+      return run(() => S.store.patch(ev.calendarId, ev.recurringEventId, body), '整個系列已更新');
+    }
+    const body = { summary: (ev.done ? DONE : '') + title, colorId, ...gTimes(allDay, s, en) };
+    if (!ev.recurringEventId && repeat && repeat !== 'CUSTOM') body.recurrence = [buildRule(repeat, s, until, allDay)];
+    return run(() => S.store.patch(ev.calendarId, ev.id, body), '已儲存');
+  });
+}
+
+/* ═════════ 複製到其他天 ═════════ */
+function openCopy(ev) {
+  let view = new Date(ev.start.getFullYear(), ev.start.getMonth(), 1);
+  const picked = new Set();
+  const m = openModal(`<div class="modal">
+    <h2>複製「${esc(ev.title)}」</h2>
+    <p>點選要複製過去的日子，可以選很多天。想固定每週或每月都出現，用編輯裡的「重複」比較快。</p>
+    <div class="mini"></div>
+    <div class="actions" style="margin-top:16px">
+      <span class="grow"></span>
+      <button type="button" class="btn ghost" data-act="close-modal-btn">取消</button>
+      <button type="button" class="btn primary" data-act="c-go" disabled>選日子</button>
+    </div></div>`);
+  const draw = () => {
+    const gs = addDays(view, -view.getDay());
+    let cells = WD.map(w => `<span>${w}</span>`).join('');
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(gs, i), k = ymd(d);
+      const cls = [d.getMonth() !== view.getMonth() && 'out', +d === +startOfDay(ev.start) && 'src', picked.has(k) && 'on'].filter(Boolean).join(' ');
+      cells += `<button type="button" class="${cls}" data-d="${k}">${d.getDate()}</button>`;
+    }
+    $('.mini', m).innerHTML = `<div class="mh"><button type="button" class="btn" data-nav="-1">‹</button><b>${view.getFullYear()} 年 ${view.getMonth() + 1} 月</b><button type="button" class="btn" data-nav="1">›</button></div><div class="mg">${cells}</div>`;
+    const go = $('[data-act=c-go]', m);
+    go.disabled = !picked.size;
+    go.textContent = picked.size ? `複製到 ${picked.size} 天` : '選日子';
+  };
+  m.addEventListener('click', async e => {
+    const nav = e.target.closest('[data-nav]');
+    if (nav) { view = new Date(view.getFullYear(), view.getMonth() + +nav.dataset.nav, 1); return draw(); }
+    const b = e.target.closest('[data-d]');
+    if (b) { const k = b.dataset.d; picked.has(k) ? picked.delete(k) : picked.add(k); return draw(); }
+    if (e.target.closest('[data-act=c-go]')) {
+      const dates = [...picked].sort();
+      closeModal();
+      await run(async () => {
+        for (const k of dates) {
+          const delta = dayDiff(ev.start, parseYmd(k));
+          await S.store.create(ev.calendarId, copyBody(ev, addDays(ev.start, delta), addDays(ev.end, delta)));
+        }
+      }, `已複製到 ${dates.length} 天`);
+    }
+  });
+  draw();
+}
+
+/* ═════════ 確認框 ═════════ */
+function choose(title, msg, buttons) {
+  return new Promise(resolve => {
+    $('#confirm').innerHTML = `<div class="wrap"><div class="modal"><h2>${esc(title)}</h2><p>${esc(msg)}</p>
+      <div class="actions"><span class="grow"></span>${buttons.map((b, i) => `<button class="btn ${b.cls || ''}" data-i="${i}">${esc(b.label)}</button>`).join('')}</div></div></div>`;
+    $('#confirm').onclick = e => {
+      const b = e.target.closest('[data-i]');
+      if (!b && e.target.closest('.modal')) return;
+      $('#confirm').innerHTML = ''; $('#confirm').onclick = null;
+      resolve(b ? buttons[+b.dataset.i].v : null);
+    };
+  });
+}
+
+/* ═════════ 日曆清單 ═════════ */
+function toggleCalendars() {
+  const pop = $('#pop');
+  if (pop.innerHTML) { pop.innerHTML = ''; return; }
+  const rows = S.calendars.map(c => `<div class="cal-row" style="--c:${c.color}">
+      <input type="checkbox" data-vis="${esc(c.id)}" ${S.hidden.has(c.id) ? '' : 'checked'}>
+      <span class="sw"></span><span class="n">${esc(c.name)}</span>
+      ${c.writable ? `<label class="def"><input type="radio" name="defcal" data-def="${esc(c.id)}" ${c.id === S.defaultCal ? 'checked' : ''}>預設</label>` : '<span class="def">唯讀</span>'}
+    </div>`).join('');
+  pop.innerHTML = `<div class="popover"><h3>顯示哪些日曆 · 新增時放在「預設」</h3>${rows}</div>`;
+}
+$('#pop').addEventListener('change', e => {
+  const v = e.target.dataset.vis, d = e.target.dataset.def;
+  if (v) { e.target.checked ? S.hidden.delete(v) : S.hidden.add(v); localStorage.setItem(LS.hidden, JSON.stringify([...S.hidden])); renderGrid(); }
+  if (d) { S.defaultCal = d; localStorage.setItem(LS.def, d); }
+});
+
+/* ═════════ 通知（網頁開著時） ═════════ */
+const notifyOn = () => localStorage.getItem(LS.notify) === '1' && 'Notification' in window && Notification.permission === 'granted';
+function paintBell() { $('[data-act=notify]').classList.toggle('on', notifyOn()); }
+async function toggleNotify() {
+  if (!('Notification' in window)) return toast('這個瀏覽器不支援通知');
+  if (notifyOn()) { localStorage.setItem(LS.notify, '0'); paintBell(); return toast('已關閉通知'); }
+  const p = await Notification.requestPermission();
+  if (p !== 'granted') return toast('瀏覽器沒有允許通知，要到瀏覽器設定打開');
+  localStorage.setItem(LS.notify, '1'); paintBell();
+  toast('已開啟：有時間的行程，開始前 10 分鐘會通知你');
+  fetchUpcoming();
+}
+async function fetchUpcoming() {
+  if (!notifyOn() || !S.store) return;
+  try { S.upcoming = await S.store.listEvents(S.calendars.map(c => c.id), new Date(), new Date(Date.now() + 36e5)); } catch {}
+}
+function checkNotify() {
+  if (!notifyOn()) return;
+  const sent = new Set(JSON.parse(localStorage.getItem(LS.sent) || '[]'));
+  const now = Date.now();
+  for (const e of S.upcoming) {
+    if (e.allDay || e.done || S.hidden.has(e.calendarId)) continue;
+    const k = e.key + '@' + +e.start;
+    const left = e.start - now;
+    if (left <= 10 * 6e4 && left > -6e4 && !sent.has(k)) {
+      new Notification(e.title, { body: `${hm(e.start)} 開始`, tag: k, icon: 'icon.svg' });
+      sent.add(k);
+    }
+  }
+  localStorage.setItem(LS.sent, JSON.stringify([...sent].slice(-200)));
+}
+
+/* ═════════ 提示 ═════════ */
+let toastT;
+function toast(msg, actionLabel, action) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>${actionLabel ? `<button>${esc(actionLabel)}</button>` : ''}`;
+  if (actionLabel) t.querySelector('button').onclick = () => { t.classList.remove('show'); action(); };
+  t.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => t.classList.remove('show'), actionLabel ? 6000 : 2600);
+}
+
+/* ═════════ 事件綁定 ═════════ */
+function go(delta) {
+  S.cursor = delta === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+    : new Date(S.cursor.getFullYear(), S.cursor.getMonth() + delta, 1);
+  S.events = [];
+  renderGrid(true);
+  reload();
+}
+
+document.addEventListener('click', e => {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  // 彈窗：點背景或取消才關
+  if (act === 'close-modal' && e.target === e.target.closest('.wrap')) return closeModal();
+  if (act === 'close-modal-btn') return closeModal();
+  if (e.target.closest('#modal, #confirm')) return;
+  if (!e.target.closest('#pop, [data-act=calendars]')) $('#pop').innerHTML = '';
+
+  switch (act) {
+    case 'prev': return go(-1);
+    case 'next': return go(1);
+    case 'today': return go(0);
+    case 'add': return openEditor({ date: S.openDay || ymd(new Date()) });
+    case 'sync': reload(); fetchUpcoming(); return toast('已重新同步');
+    case 'notify': return toggleNotify();
+    case 'calendars': return toggleCalendars();
+    case 'today-panel': if (S.cursor.getMonth() !== new Date().getMonth()) go(0); return openDay(ymd(new Date()));
+    case 'close-drawer': return closeDrawer();
+  }
+  const keyEl = e.target.closest('[data-key]');
+  if (keyEl) {
+    const ev = findEv(keyEl.dataset.key);
+    if (!ev) return;
+    if (act === 'toggle') return toggleDone(ev);
+    if (act === 'del') return deleteEv(ev);
+    return openEditor({ ev });
+  }
+  const dateEl = e.target.closest('#grid [data-date]');
+  if (dateEl) return openDay(dateEl.dataset.date);
+});
+
+document.addEventListener('submit', e => {
+  const f = e.target.closest('.quick');
+  if (!f) return;
+  e.preventDefault();
+  const input = f.q;
+  const v = input.value;
+  input.value = '';
+  quickAdd(f.dataset.date, v);
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if ($('#confirm').innerHTML) return $('#confirm').click();
+    if ($('#modal').innerHTML) return closeModal();
+    if ($('#pop').innerHTML) return ($('#pop').innerHTML = '');
+    if (S.openDay) return closeDrawer();
+  }
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('#modal').innerHTML || S.openDay) return;
+  if (e.key === 'ArrowLeft') go(-1);
+  if (e.key === 'ArrowRight') go(1);
+  if (e.key === 't') go(0);
+  if (e.key === 'n') openEditor({ date: ymd(new Date()) });
+});
+
+// 拖曳：直接拖 = 移動；按住 Option（Alt）拖 = 複製
+let dragKey = null;
+const grid = $('#grid');
+grid.addEventListener('dragstart', e => {
+  const bar = e.target.closest('.bar');
+  if (!bar) return;
+  dragKey = bar.dataset.key;
+  e.dataTransfer.setData('text/plain', dragKey);
+  e.dataTransfer.effectAllowed = 'copyMove';
+  requestAnimationFrame(() => bar.classList.add('dragging'));
+});
+function cellAt(e) {
+  const week = e.target.closest('.week');
+  if (!week) return null;
+  const r = week.getBoundingClientRect();
+  const col = Math.min(6, Math.max(0, Math.floor((e.clientX - r.left) / r.width * 7)));
+  return week.querySelector('.c' + col);
+}
+let dropCell = null;
+grid.addEventListener('dragover', e => {
+  if (!dragKey) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+  const c = cellAt(e);
+  if (c !== dropCell) { dropCell?.classList.remove('drop'); dropCell = c; c?.classList.add('drop'); }
+});
+grid.addEventListener('drop', e => {
+  e.preventDefault();
+  const c = cellAt(e);
+  const ev = findEv(dragKey);
+  dropCell?.classList.remove('drop'); dropCell = null; dragKey = null;
+  if (c && ev) moveOrCopy(ev, parseYmd(c.dataset.date), e.altKey);
+});
+grid.addEventListener('dragend', () => {
+  dropCell?.classList.remove('drop'); dropCell = null; dragKey = null;
+  grid.querySelectorAll('.dragging').forEach(b => b.classList.remove('dragging'));
+});
+
+let resizeT;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => renderGrid(), 120); });
+// 從手機、Google、AI 改過的東西，回到這頁就會更新
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.store && S.calendars.length) { reload(); fetchUpcoming(); } });
+setInterval(() => { if (!document.hidden && S.calendars.length) reload(); }, 2 * 6e4);
+setInterval(fetchUpcoming, 5 * 6e4);
+setInterval(checkNotify, 30e3);
+
+/* ═════════ 登入與啟動 ═════════ */
+function showGate(msg) {
+  const g = $('#gate');
+  g.hidden = false;
+  g.innerHTML = `<div class="gate-card"><p class="big">我的日曆</p><p>${esc(msg)}</p><button class="btn primary" style="height:46px;padding:0 26px;font-size:16px" id="signin">連接 Google 日曆</button></div>`;
+  $('#signin').onclick = () => S.tokenClient?.requestAccessToken({ prompt: localStorage.getItem('mycal-signed') ? '' : 'consent' });
+}
+
+async function boot() {
+  $('#gate').hidden = true;
+  try { S.calendars = await S.store.listCalendars(); } catch (err) { return handleErr(err); }
+  const w = writableCals();
+  if (!w.some(c => c.id === S.defaultCal)) S.defaultCal = (w.find(c => c.primary) || w[0])?.id || null;
+  renderGrid(true);
+  await reload({ animate: false });
+  paintBell();
+  fetchUpcoming();
+}
+
+function waitForGoogle() {
+  return new Promise((resolve, reject) => {
+    let n = 0;
+    const t = setInterval(() => {
+      if (window.google?.accounts?.oauth2) { clearInterval(t); resolve(); }
+      else if (++n > 100) { clearInterval(t); reject(new Error('Google 登入元件載入失敗，檢查網路後重新整理')); }
+    }, 100);
+  });
+}
+
+async function start() {
+  renderTitle();
+  if (S.mode === 'demo') {
+    S.store = new DemoStore();
+    const b = $('#banner');
+    b.hidden = false;
+    b.textContent = '示範模式：資料只存在這個瀏覽器裡。填好 config.js 的 Google 用戶端 ID 後，就會改成讀寫你的 Google 日曆。';
+    return boot();
+  }
+  S.store = new GoogleStore();
+  try { await waitForGoogle(); } catch (err) { return showGate(err.message); }
+  S.tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CFG.googleClientId,
+    scope: 'https://www.googleapis.com/auth/calendar',
+    callback: resp => {
+      if (resp.error) return showGate('沒有連上：' + resp.error);
+      const exp = Date.now() + (resp.expires_in - 60) * 1000;
+      localStorage.setItem(LS.token, JSON.stringify({ t: resp.access_token, exp }));
+      localStorage.setItem('mycal-signed', '1');
+      S.store.setToken(resp.access_token);
+      boot();
+    },
+  });
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(LS.token)); } catch {}
+  if (saved && saved.exp > Date.now()) { S.store.setToken(saved.t); boot(); }
+  else showGate(localStorage.getItem('mycal-signed') ? '點一下繼續（Google 每小時要重新確認一次）。' : '連上之後，這裡的待辦會跟你的 Google 日曆、手機同步。');
+}
+
+start();
+})();
