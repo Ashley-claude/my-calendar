@@ -18,11 +18,11 @@ const GCOLORS = {
 const STATUSES = [
   { id: null, label: '預設' },
   { id: '7', label: '工作' },
+  { id: '2', label: '私人' },
   { id: '5', label: '進行中' },
   { id: '6', label: '重要' },
   { id: '11', label: '緊急' },
   { id: '3', label: '等回覆' },
-  { id: '2', label: '私人' },
   { id: '8', label: '暫緩' },
 ];
 const REPEATS = [
@@ -223,7 +223,7 @@ class DemoStore {
         day(0, '✓ 回覆廠商信', 'work'),
         day(1, 'IP 提案初稿', 'work', { colorId: '11' }),
         { ...day(-2, '線上課程', 'life'), end: { date: ymd(addDays(t, 1)) } },
-        day(2, '買牛奶', 'life'),
+        day(2, '買牛奶', 'work', { colorId: '2' }),
         day(-1, '繳房租', 'life', { colorId: '6' }),
         at(3, 19, '瑜伽課', 'life', { recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=' + BYDAY[addDays(t, 3).getDay()]] }),
         day(-6, '寫週報', 'work', { colorId: '7', recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=FR'] }),
@@ -332,11 +332,14 @@ const colorOf = ev => (ev.colorId && GCOLORS[ev.colorId] && soften(GCOLORS[ev.co
 const findEv = key => S.events.find(e => e.key === key);
 const writableCals = () => S.calendars.filter(c => c.writable);
 const isRO = ev => calById(ev.calendarId)?.writable === false;   // 唯讀（例如節日）
+// 工作／私人：私人 = Google 顏色 2（Sage），其他都算工作；新增預設是工作（顏色 7）
+const WORK = '7', PERSONAL = '2';
+const isPersonal = ev => ev.colorId === PERSONAL;
 // 會議 = 非主日曆（公司）裡、有時間、當天結束的行程 → 月曆上收成一行
 const isMeeting = ev => !ev.allDay && !calById(ev.calendarId)?.primary && dayDiff(ev.start, lastDay(ev)) === 0;
 // 標題列按鈕的短名稱：自己的主日曆 = 私人；公司網域的信箱 = 公司
 function shortName(c) {
-  if (c.primary) return '私人';
+  if (c.primary) return '我的';
   if (c.name.includes('@') && !/@gmail\.com$/i.test(c.name)) return '公司';
   return c.name.length > 6 ? c.name.slice(0, 6) + '…' : c.name;
 }
@@ -450,6 +453,7 @@ function renderGrid(animate = false) {
       const ro = isRO(e);
       const cls = ['bar'];
       if (ro) cls.push('ro');
+      if (isPersonal(e)) cls.push('pv');
       if (e.done) cls.push('done');
       if (S.just === e.key) cls.push('just');
       if (startOfDay(e.start) < ws) cls.push('cl');
@@ -563,13 +567,14 @@ function parseQuick(text) {
   if (m && +m[1] < 24 && +m[2] < 60) return { time: `${pad(m[1])}:${m[2]}`, title: m[3].trim() };
   return { time: null, title: text.trim() };
 }
-async function quickAdd(dateStr, text) {
+async function quickAdd(dateStr, text, personal = false) {
   const { time, title } = parseQuick(text);
   if (!title) return;
   const d = parseYmd(dateStr);
   let body;
   if (time) { const s = withTime(d, time); body = { summary: title, ...gTimes(false, s, new Date(+s + 36e5)) }; }
   else body = { summary: title, ...gTimes(true, d, addDays(d, 1)) };
+  body.colorId = personal ? PERSONAL : WORK;
   await run(() => S.store.create(S.defaultCal, body));
 }
 
@@ -590,44 +595,76 @@ function closeDrawer() { $('#drawer').classList.remove('open'); S.openDay = null
 function renderDrawer() {
   const d = parseYmd(S.openDay);
   const all = eventsOn(d);
-  const evs = all.filter(e => !isMeeting(e));
+  const tasks = all.filter(e => !isMeeting(e));
+  const todo = tasks.filter(e => !e.done);
+  const finished = tasks.filter(e => e.done);
   const meets = all.filter(isMeeting).sort((a, b) => a.start - b.start);
-  const done = evs.filter(e => e.done).length;
   const keep = document.activeElement?.name === 'q' ? $('#sheet .quick input').value : '';
-  const multi = S.calendars.length > 1;
-  const rows = evs.map((e, i) => {
+  const delBtn = '<button class="del" data-act="del" title="刪除" aria-label="刪除"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>';
+
+  // 議程列：左時間｜彩色直線｜分類小字＋標題｜右側圓圈
+  const when = e => {
+    if (!e.allDay) return `<b>${hm(e.start)}</b><small>${hm(e.end)}</small>`;
+    const span = dayDiff(e.start, lastDay(e));
+    return span ? `<b>${md(e.start)}</b><small>→ ${md(lastDay(e))}</small>` : '<b class="ad">全天</b>';
+  };
+  const label = e => {
+    const cal = calById(e.calendarId);
+    if (isRO(e)) return cal?.name || '節日';
+    const parts = [isPersonal(e) ? '私人' : '工作'];
     const st = statusOf(e.colorId);
-    const tm = e.allDay ? (dayDiff(e.start, lastDay(e)) ? `${md(e.start)}–${md(lastDay(e))}` : '') : hm(e.start);
+    if (e.colorId && e.colorId !== WORK && e.colorId !== PERSONAL) parts.push(st.label);
+    if (cal && !cal.primary) parts.push(shortName(cal));
+    if (e.recurringEventId) parts.push('↻ 重複');
+    return parts.join(' · ');
+  };
+  let n = 0;
+  const row = e => {
     const ro = isRO(e);
-    return `<li class="row ${e.done ? 'done' : ''} ${ro ? 'ro' : ''} ${S.just === e.key ? 'just' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${i * 30}ms">
-      ${ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>'}
-      <span class="dot"></span>
-      <span class="t">${esc(e.title)}${e.recurringEventId ? ' <span class="src">↻</span>' : ''}</span>
-      <span class="meta">
-        ${e.colorId ? `<span class="tag">${esc(st.label)}</span>` : ''}
-        ${multi && calById(e.calendarId) ? `<span class="src">${esc(shortName(calById(e.calendarId)))}</span>` : ''}
-        ${tm ? `<span class="tm">${tm}</span>` : ''}
-        ${ro ? '<span class="ro-tag">唯讀</span>' : `<button class="del" data-act="del" title="刪除"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`}
-      </span></li>`;
-  }).join('');
-  const meetRows = meets.length ? `<li class="sec">會議 · ${meets.length}</li>` + meets.map((e, i) => `
-    <li class="row meet" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${(evs.length + i) * 30}ms" title="在 Google 日曆打開">
-      <span class="tm">${hm(e.start)}–${hm(e.end)}</span>
-      <span class="dot"></span>
-      <span class="t">${esc(e.title)}</span>
-      <span class="meta"><span class="src">${esc(shortName(calById(e.calendarId) || { name: '' }))}</span></span>
-    </li>`).join('') : '';
+    return `<li class="ag ${e.done ? 'done' : ''} ${ro ? 'ro' : ''} ${isPersonal(e) ? 'pv' : ''} ${S.just === e.key ? 'just' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${n++ * 35}ms">
+      <div class="when">${when(e)}</div>
+      <span class="line"></span>
+      <div class="what"><small>${esc(label(e))}</small><span class="t">${esc(e.title)}</span></div>
+      ${ro ? '' : delBtn + '<button class="chk" data-act="toggle" aria-label="完成"></button>'}
+    </li>`;
+  };
+  const meetRow = e => `<li class="ag meet" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${n++ * 35}ms" title="在 Google 日曆打開">
+      <div class="when"><b>${hm(e.start)}</b><small>${hm(e.end)}</small></div>
+      <span class="line"></span>
+      <div class="what"><small>${esc(shortName(calById(e.calendarId) || { name: '' }))} · 會議</small><span class="t">${esc(e.title)}</span></div>
+      <span class="go">↗</span>
+    </li>`;
+  const sortT = (a, b) => (b.allDay - a.allDay) || (a.start - b.start);
+
+  const total = tasks.length, doneN = finished.length;
+  const C = 2 * Math.PI * 17, pct = total ? doneN / total : 0;
+  const ring = `<div class="ring" title="完成 ${doneN} / ${total}"><svg width="46" height="46" viewBox="0 0 46 46"><circle cx="23" cy="23" r="17" class="trk"/><circle cx="23" cy="23" r="17" class="val" style="stroke-dasharray:${C};stroke-dashoffset:${C * (1 - pct)}"/></svg><span>${doneN}<i>/${total}</i></span></div>`;
+
+  let list = '';
+  list += todo.length ? `<li class="sec">待辦 <em>${todo.length}</em></li>` + todo.sort(sortT).map(row).join('')
+    : `<li class="empty">${total ? '今天的待辦都完成了 ✦' : '這天還沒有待辦。<br>在上面打一行、按 Enter 就新增了。'}</li>`;
+  if (finished.length) {
+    list += `<li class="sec fold" data-act="fold-done">已完成 <em>${finished.length}</em><span class="car ${S.showDone ? 'open' : ''}">›</span></li>`;
+    if (S.showDone) list += finished.sort(sortT).map(row).join('');
+  }
+  if (meets.length) list += `<li class="sec">會議 <em>${meets.length}</em></li>` + meets.map(meetRow).join('');
+
+  const pv = S.quickKind === 'pv';
   $('#sheet').innerHTML = `
     <header>
-      <div><div class="dd">${d.getDate()}</div><div class="dm">${WDE[d.getDay()]} · ${MONTHS[d.getMonth()]} ${d.getFullYear()}</div></div>
-      <button class="x" data-act="close-drawer" aria-label="關閉">✕</button>
+      <div class="hd">
+        <div class="wd">${WDE[d.getDay()]}</div>
+        <div class="dd">${d.getDate()}</div>
+        <div class="dm">${MONTHS[d.getMonth()]} ${d.getFullYear()}</div>
+      </div>
+      <div class="hr">${total ? ring : ''}<button class="x" data-act="close-drawer" aria-label="關閉">✕</button></div>
     </header>
     <form class="quick" data-date="${S.openDay}">
-      <input name="q" placeholder="新增待辦，例：19:00 瑜伽課" autocomplete="off" enterkeyhint="done" value="${esc(keep)}">
-      <button class="btn primary" type="submit">新增</button>
+      <button type="button" class="kt ${pv ? 'pv' : ''}" data-kind-toggle title="點一下切換工作／私人">${pv ? '私人' : '工作'}</button>
+      <input name="q" placeholder="${pv ? '新增私人待辦，例：19:00 瑜伽課' : '新增工作待辦，例：14:00 交週報'}" autocomplete="off" enterkeyhint="done" value="${esc(keep)}">
+      <kbd>↵</kbd>
     </form>
-    <ul class="list">${rows || '<li class="empty">這天還沒有待辦。<br>在上面打一行、按 Enter 就新增了。</li>'}${meetRows}</ul>
-    <footer><span>${done} / ${evs.length} 完成</span><span class="progress"><i style="width:${evs.length ? done / evs.length * 100 : 0}%"></i></span></footer>`;
+    <ul class="list">${list}</ul>`;
   if (keep) $('#sheet .quick input').focus();
 }
 
@@ -643,7 +680,7 @@ async function openEditor({ ev = null, date = null } = {}) {
   if (ev?.recurringEventId) {
     try { master = await S.store.get(ev.calendarId, ev.recurringEventId); rule = parseRule(master.recurrence); } catch (err) { console.warn(err); }
   }
-  const base = ev || (() => { const d = date ? parseYmd(date) : startOfDay(new Date()); return { title: '', allDay: true, start: d, end: addDays(d, 1), colorId: null }; })();
+  const base = ev || (() => { const d = date ? parseYmd(date) : startOfDay(new Date()); return { title: '', allDay: true, start: d, end: addDays(d, 1), colorId: WORK }; })();
   const sd = startOfDay(base.start), ed = lastDay(base);
   const st = base.allDay ? '09:00' : hm(base.start);
   const et = base.allDay ? '10:00' : hm(base.end);
@@ -943,7 +980,7 @@ document.addEventListener('click', e => {
   if (keyEl) {
     const ev = findEv(keyEl.dataset.key);
     if (!ev) return;
-    if (keyEl.classList.contains('meet')) {   // 會議：不在這裡改，直接開 Google 日曆
+    if (keyEl.classList.contains('meet')) {   // 會議   // 會議：不在這裡改，直接開 Google 日曆
       if (ev.link) window.open(ev.link, '_blank', 'noopener');
       return;
     }
@@ -966,7 +1003,18 @@ document.addEventListener('submit', e => {
   const input = f.q;
   const v = input.value;
   input.value = '';
-  quickAdd(f.dataset.date, v);
+  quickAdd(f.dataset.date, v, S.quickKind === 'pv');
+});
+document.addEventListener('click', e => {        // 工作／私人切換、展開已完成
+  if (e.target.closest('[data-act=fold-done]')) { S.showDone = !S.showDone; renderDrawer(); return; }
+  const k = e.target.closest('[data-kind-toggle]');
+  if (!k) return;
+  S.quickKind = S.quickKind === 'pv' ? 'work' : 'pv';
+  const pv = S.quickKind === 'pv', f = k.closest('.quick');
+  k.textContent = pv ? '私人' : '工作';
+  k.classList.toggle('pv', pv);
+  f.q.placeholder = pv ? '新增私人待辦，例：19:00 瑜伽課' : '新增工作待辦，例：14:00 交週報';
+  f.q.focus();
 });
 
 document.addEventListener('keydown', e => {

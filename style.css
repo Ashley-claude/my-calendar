@@ -217,13 +217,13 @@ main {
 
 /* 勾選：細圓圈 → 滑過淡淡露出勾 → 完成填滿＋白勾 */
 .chk {
-  flex: none; width: 14px; height: 14px; border-radius: 50%;
-  border: 1.4px solid color-mix(in oklab, var(--c) 55%, var(--ev-tx-to));
+  flex: none; width: 11px; height: 11px; border-radius: 50%;
+  border: 1.2px solid color-mix(in oklab, var(--c) 55%, var(--ev-tx-to));
   background: color-mix(in oklab, var(--paper) 80%, transparent); padding: 0; cursor: pointer; display: grid; place-items: center;
   color: color-mix(in oklab, var(--c) 70%, var(--ev-tx-to)); transition: background .2s, border-color .2s, transform .15s;
 }
 .chk::after {
-  content: ''; width: 5.5px; height: 2.8px; border: 1.6px solid currentColor;
+  content: ''; width: 4.5px; height: 2.2px; border: 1.3px solid currentColor;
   border-top: 0; border-right: 0; transform: rotate(-45deg) translate(.5px, -.5px); opacity: 0; transition: opacity .15s;
 }
 .chk:hover { transform: scale(1.12); }
@@ -275,8 +275,8 @@ main {
   animation: rise .35s cubic-bezier(.2, .7, .2, 1) both; transition: background .15s;
 }
 .row:hover { background: var(--hover); }
-.row .chk { width: 20px; height: 20px; border-width: 1.5px; }
-.row .chk::after { width: 8px; height: 4px; border-width: 2px; }
+.row .chk { width: 16px; height: 16px; border-width: 1.3px; }
+.row .chk::after { width: 6px; height: 3px; border-width: 1.6px; }
 .row .dot {
   width: 34px; height: 34px; border-radius: 11px; flex: none; position: relative;
   background: color-mix(in oklab, var(--c) var(--ev-bg), var(--paper));
@@ -525,3 +525,129 @@ main { box-shadow: var(--hl), var(--e3); border-color: color-mix(in oklab, var(-
 .th.on { box-shadow: var(--hl), var(--e1), 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent); }
 .mini .mg { box-shadow: inset 0 1px 3px color-mix(in oklab, var(--ink) 8%, transparent); }
 .mini .mg button.on { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3), 0 3px 8px color-mix(in oklab, var(--accent) 35%, transparent); }
+
+/* ═════════ 私人待辦：空心卡片＋斜體 ═════════ */
+.bar.pv, [data-mode] .bar.pv {
+  background: color-mix(in oklab, var(--paper) 35%, transparent); background-image: none;
+  border: 1px solid color-mix(in oklab, var(--c) 60%, transparent); box-shadow: none;
+  color: color-mix(in oklab, var(--c) var(--ev-tx), var(--ev-tx-to));
+}
+.bar.pv .t { font-style: italic; font-weight: 400; }
+.bar.pv:hover { box-shadow: 0 4px 12px color-mix(in oklab, var(--c) 15%, transparent); }
+.row.pv .t { font-style: italic; }
+.row.pv .dot { background: transparent; border: 1px solid color-mix(in oklab, var(--c) 60%, transparent); box-shadow: none; }
+
+/* 新增：工作／私人切換 */
+.quick { flex-wrap: wrap; }
+.kind { display: flex; width: 100%; gap: 4px; padding: 3px; border-radius: 12px; background: color-mix(in oklab, var(--ink) 5%, transparent); box-shadow: inset 0 1px 2px color-mix(in oklab, var(--ink) 10%, transparent); }
+.kind button { flex: 1; border: 0; background: transparent; padding: 7px 0; border-radius: 9px; font-size: 12px; color: var(--mute); cursor: pointer; transition: .15s; }
+.kind button.on { background: var(--paper); color: var(--ink); font-weight: 500; box-shadow: var(--hl), var(--e1); }
+.kind button[data-kind=pv].on { font-style: italic; }
+
+/* ═════════ 毛玻璃強化：背後有色彩、前面更透更糊 ═════════ */
+body {
+  background:
+    radial-gradient(520px 420px at 8% 12%, color-mix(in oklab, var(--accent) 28%, transparent) 0%, transparent 70%),
+    radial-gradient(600px 500px at 62% -8%, color-mix(in oklab, #e9a0b8 30%, transparent) 0%, transparent 70%),
+    radial-gradient(560px 480px at 96% 58%, color-mix(in oklab, #8fc6c0 30%, transparent) 0%, transparent 70%),
+    radial-gradient(640px 520px at 30% 108%, color-mix(in oklab, var(--glow) 90%, transparent) 0%, transparent 70%),
+    var(--bg);
+  background-attachment: fixed;
+}
+[data-mode=dark] body {
+  background:
+    radial-gradient(520px 420px at 8% 12%, color-mix(in oklab, var(--accent) 22%, transparent) 0%, transparent 70%),
+    radial-gradient(600px 500px at 62% -8%, rgba(200, 110, 150, .16) 0%, transparent 70%),
+    radial-gradient(560px 480px at 96% 58%, rgba(90, 170, 165, .14) 0%, transparent 70%),
+    var(--bg);
+}
+main {
+  background: color-mix(in oklab, var(--paper) 52%, transparent);
+  backdrop-filter: blur(40px) saturate(1.7); -webkit-backdrop-filter: blur(40px) saturate(1.7);
+  border: 1px solid color-mix(in oklab, #fff 65%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 0 0 1px rgba(255, 255, 255, .25), var(--e3);
+}
+[data-mode=dark] main { background: color-mix(in oklab, var(--paper) 58%, transparent); border-color: rgba(255, 255, 255, .09); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), var(--e3); }
+.sheet, .modal, .popover {
+  background: color-mix(in oklab, var(--paper) 68%, transparent);
+  backdrop-filter: blur(36px) saturate(1.7); -webkit-backdrop-filter: blur(36px) saturate(1.7);
+  border: 1px solid color-mix(in oklab, #fff 60%, transparent);
+}
+[data-mode=dark] .sheet, [data-mode=dark] .modal, [data-mode=dark] .popover { background: color-mix(in oklab, var(--paper) 75%, transparent); border-color: rgba(255, 255, 255, .08); }
+.dow { background: color-mix(in oklab, var(--paper) 30%, transparent); }
+.cell.out { background: color-mix(in oklab, var(--ink) 3%, transparent); }
+.cell.today::before { background: color-mix(in oklab, var(--paper) 75%, transparent); backdrop-filter: blur(10px); border: 1px solid color-mix(in oklab, #fff 70%, transparent); }
+.btn, .seg, .chip { background-color: color-mix(in oklab, var(--paper) 60%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-color: color-mix(in oklab, #fff 55%, var(--line)); }
+.btn.primary { border-color: transparent; }
+.rail button.on { background: color-mix(in oklab, var(--paper) 60%, transparent); backdrop-filter: blur(12px); }
+.rail .logo { background: color-mix(in oklab, var(--paper) 70%, transparent); backdrop-filter: blur(12px); }
+.banner { background: color-mix(in oklab, var(--paper) 45%, transparent); }
+.quick input, .f input[type=text], .f input[type=date], .f input[type=time], .f select { background: color-mix(in oklab, var(--paper) 65%, transparent); }
+.scrim { background: color-mix(in oklab, var(--ink) 10%, transparent); backdrop-filter: blur(3px); }
+.wrap { background: color-mix(in oklab, var(--ink) 12%, transparent); backdrop-filter: blur(6px); }
+.chip { background-color: color-mix(in oklab, var(--c) 18%, color-mix(in oklab, var(--paper) 55%, transparent)); }
+.chip.off { background-color: transparent; }
+
+/* ═════════ 當天清單：議程式 ═════════ */
+.sheet header { padding: 28px 28px 18px; align-items: flex-start; }
+.sheet .hd { display: grid; }
+.sheet .wd { font-family: var(--serif); font-style: italic; font-size: 26px; color: var(--mute); line-height: 1; }
+.sheet .dd { font-size: 72px; margin-top: 2px; }
+.sheet .dm { margin-top: 6px; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+.sheet .hr { display: flex; gap: 10px; align-items: center; }
+.ring { position: relative; width: 46px; height: 46px; display: grid; place-items: center; }
+.ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 3; }
+.ring .trk { stroke: color-mix(in oklab, var(--ink) 8%, transparent); }
+.ring .val { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .6s cubic-bezier(.2, .8, .2, 1); }
+.ring span { font-family: var(--disp); font-size: 13px; font-weight: 500; }
+.ring span i { font-style: normal; color: var(--mute); font-size: 10px; }
+
+.quick { flex-wrap: nowrap; position: relative; padding: 0 24px 10px; align-items: center; }
+.quick input { padding-left: 74px; padding-right: 40px; height: 48px; border-radius: 14px; }
+.quick .kt {
+  position: absolute; left: 32px; top: 8px; height: 32px; padding: 0 12px; border-radius: 10px; border: 0; cursor: pointer; z-index: 1;
+  font-size: 12px; font-weight: 500; color: var(--accent); background: color-mix(in oklab, var(--accent) 12%, transparent); transition: .15s;
+}
+.quick .kt.pv { font-style: italic; background: transparent; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent); }
+.quick kbd { position: absolute; right: 36px; top: 13px; font: 500 12px var(--disp); color: var(--dim); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; pointer-events: none; }
+
+.list { padding: 6px 14px 28px; }
+.sec { display: flex; align-items: center; gap: 8px; padding: 20px 14px 8px; font-size: 11px; letter-spacing: .16em; color: var(--mute); }
+.sec em { font-style: normal; font-family: var(--disp); font-size: 11px; color: var(--dim); letter-spacing: 0; }
+.sec.fold { cursor: pointer; user-select: none; }
+.sec.fold:hover { color: var(--ink); }
+.sec .car { margin-left: auto; font-size: 16px; transition: transform .2s; line-height: 1; }
+.sec .car.open { transform: rotate(90deg); }
+
+.ag {
+  display: grid; grid-template-columns: 54px 3px minmax(0, 1fr) auto auto; align-items: center; gap: 0 14px;
+  padding: 11px 12px; border-radius: 14px; cursor: pointer; transition: background .15s, box-shadow .15s;
+  animation: rise .4s cubic-bezier(.2, .7, .2, 1) both;
+}
+.ag:hover { background: color-mix(in oklab, var(--paper) 70%, transparent); box-shadow: var(--hl), var(--e1); }
+.ag .when { display: grid; line-height: 1.15; font-family: var(--disp); }
+.ag .when b { font-size: 15px; font-weight: 500; color: color-mix(in oklab, var(--c) 65%, var(--ev-tx-to)); letter-spacing: -.01em; }
+.ag .when b.ad { font-family: var(--sans); font-size: 12px; font-weight: 400; color: var(--mute); }
+.ag .when small { font-size: 11px; color: var(--dim); margin-top: 2px; }
+.ag .line { width: 3px; height: 34px; border-radius: 3px; background: var(--c); align-self: center; }
+.ag .what { display: grid; min-width: 0; gap: 2px; }
+.ag .what small { font-size: 11px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag .t { font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; justify-self: start; max-width: 100%; }
+.ag .chk { width: 16px; height: 16px; border-width: 1.3px; }
+.ag .chk::after { width: 6px; height: 3px; border-width: 1.6px; }
+.ag .del { opacity: 0; border: 0; background: transparent; color: var(--dim); cursor: pointer; padding: 4px; border-radius: 8px; transition: .15s; }
+.ag:hover .del { opacity: 1; }
+.ag .del:hover { color: #c4485c; background: color-mix(in oklab, #c4485c 10%, transparent); }
+.ag.pv .line { background: repeating-linear-gradient(180deg, var(--c) 0 4px, transparent 4px 7px); }
+.ag.pv .t { font-style: italic; }
+.ag.done { opacity: .55; }
+.ag.done .t { color: var(--mute); background: linear-gradient(currentColor, currentColor) no-repeat 0 55% / 100% 1px; }
+.ag.done .when b { color: var(--mute); }
+.ag.ro { cursor: default; }
+.ag.ro .line { opacity: .6; }
+.ag.meet .t { color: color-mix(in oklab, var(--ink) 80%, transparent); }
+.ag .go { color: var(--dim); font-size: 13px; opacity: 0; transition: .15s; grid-column: 4 / -1; }
+.ag.meet:hover .go { opacity: 1; }
+.sheet footer { display: none; }
+@media (max-width: 720px) { .ag .del { opacity: 1; } }
