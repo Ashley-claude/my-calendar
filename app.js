@@ -318,6 +318,8 @@ const S = {
   mode: CFG.googleClientId ? 'google' : 'demo',
   store: null,
   cursor: new Date(now0.getFullYear(), now0.getMonth(), 1),
+  view: localStorage.getItem('mycal-view') === 'week' ? 'week' : 'month',
+  weekStart: addDays(startOfDay(now0), -now0.getDay()),
   calendars: [],
   hidden: new Set(JSON.parse(localStorage.getItem(LS.hidden) || '[]')),
   defaultCal: localStorage.getItem(LS.def),
@@ -364,9 +366,22 @@ function weeksOf(cursor) {
   return { gs, n: (dayDiff(gs, ge) + 1) / 7 };
 }
 
+function rangeOf() {             // 目前畫面要抓的日期範圍
+  if (S.view === 'week') return { from: S.weekStart, to: addDays(S.weekStart, 7) };
+  const { gs, n } = weeksOf(S.cursor);
+  return { from: gs, to: addDays(gs, n * 7) };
+}
 function renderTitle() {
-  $('#title').innerHTML = `<span class="m">${MONTHS[S.cursor.getMonth()]}</span><span class="y">${S.cursor.getFullYear()}</span>`;
-  document.title = `${MONTHS[S.cursor.getMonth()]} ${S.cursor.getFullYear()} · 我的日曆`;
+  const ref = S.view === 'week' ? addDays(S.weekStart, 3) : S.cursor;
+  let rg = '';
+  if (S.view === 'week') {
+    const a = S.weekStart, b = addDays(S.weekStart, 6);
+    rg = `<span class="rg">${MON3[a.getMonth()]} ${a.getDate()} – ${a.getMonth() === b.getMonth() ? '' : MON3[b.getMonth()] + ' '}${b.getDate()}</span>`;
+  }
+  $('#title').innerHTML = `<span class="m">${MONTHS[ref.getMonth()]}</span><span class="y">${ref.getFullYear()}</span>${rg}`;
+  document.title = `${MONTHS[ref.getMonth()]} ${ref.getFullYear()} · 我的日曆`;
+  document.querySelectorAll('.vseg .btn').forEach(b => b.classList.toggle('on', b.dataset.act === 'view-' + S.view));
+  document.body.dataset.view = S.view;
   const t = new Date();
   $('#logo').innerHTML = `<small>${MON3[t.getMonth()].toUpperCase()}</small><b>${t.getDate()}</b>`;
 }
@@ -381,6 +396,10 @@ function sortKey(a, b) {
 }
 
 function renderGrid(animate = false) {
+  if (S.view === 'week') return renderWeek(animate);
+  renderMonth(animate);
+}
+function renderMonth(animate = false) {
   renderTitle();
   renderSummary();                              // 先畫摘要，格子高度才算得準
   const grid = $('#grid');
@@ -476,13 +495,139 @@ function renderGrid(animate = false) {
   grid.innerHTML = html;
 }
 
+/* ═════════ 週檢視 ═════════ */
+const HOUR = 56;                      // 一小時的高度（px）
+const DOW3 = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+
+// 同一天重疊的行程：分群後並排
+function layoutDay(list) {
+  list.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out = [];
+  let group = [], groupEnd = 0;
+  const flush = () => {
+    const cols = [];
+    const placed = group.map(e => {
+      let c = cols.findIndex(end => end <= +e.start);
+      if (c < 0) { c = cols.length; cols.push(0); }
+      cols[c] = Math.max(+e.end, +e.start + 20 * 6e4);
+      return { e, col: c };
+    });
+    placed.forEach(p => { p.n = cols.length; out.push(p); });
+    group = []; groupEnd = 0;
+  };
+  for (const e of list) {
+    if (group.length && +e.start >= groupEnd) flush();
+    group.push(e);
+    groupEnd = Math.max(groupEnd, +e.end, +e.start + 20 * 6e4);
+  }
+  if (group.length) flush();
+  return out;
+}
+
+function renderWeek(animate = false) {
+  renderTitle();
+  renderSummary();
+  const grid = $('#grid');
+  const prevBody = $('#wvbody');
+  const keepScroll = prevBody && S.scrolled === ymd(S.weekStart) ? prevBody.scrollTop : null;
+  const ws = S.weekStart, we = addDays(ws, 7);
+  const today = startOfDay(new Date());
+  const days = [...Array(7)].map((_, i) => addDays(ws, i));
+  const shown = S.events.filter(e => !S.hidden.has(e.calendarId));
+  const narrow = window.innerWidth <= 720;
+
+  // 全天／跨天：上方一條
+  const top = shown
+    .filter(e => (e.allDay || dayDiff(e.start, lastDay(e)) > 0) && startOfDay(e.start) < we && lastDay(e) >= ws)
+    .map(e => ({ e, c0: Math.max(0, dayDiff(ws, e.start)), c1: Math.min(6, dayDiff(ws, lastDay(e))) }))
+    .sort(sortKey);
+  const lanes = [];
+  for (const it of top) {
+    let l = 0;
+    for (;;) {
+      lanes[l] = lanes[l] || Array(7).fill(false);
+      let free = true;
+      for (let c = it.c0; c <= it.c1; c++) if (lanes[l][c]) { free = false; break; }
+      if (free) { for (let c = it.c0; c <= it.c1; c++) lanes[l][c] = true; it.lane = l; break; }
+      l++;
+    }
+  }
+  const allRows = Math.max(1, lanes.length);
+  let allBars = '';
+  for (const it of top) {
+    const e = it.e, ro = isRO(e);
+    const cls = ['bar'];
+    if (ro) cls.push('ro');
+    if (isPersonal(e)) cls.push('pv');
+    if (e.done) cls.push('done');
+    if (S.just === e.key) cls.push('just');
+    if (startOfDay(e.start) < ws) cls.push('cl');
+    if (lastDay(e) >= we) cls.push('cr');
+    const chk = ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>';
+    allBars += `<div class="${cls.join(' ')}" data-key="${esc(e.key)}" title="${esc(e.title)}" style="grid-column:${it.c0 + 1}/${it.c1 + 2};grid-row:${it.lane + 1};--c:${colorOf(e)}">${chk}<span class="t">${esc(e.title)}</span></div>`;
+  }
+
+  // 有時間的：時間軸卡片
+  let cols = '';
+  days.forEach((d, i) => {
+    const list = shown.filter(e => !e.allDay && dayDiff(e.start, lastDay(e)) === 0 && +startOfDay(e.start) === +d);
+    let cards = '';
+    for (const p of layoutDay(list)) {
+      const e = p.e, meet = isMeeting(e), ro = isRO(e);
+      const m0 = e.start.getHours() * 60 + e.start.getMinutes();
+      const dur = Math.max(20, (e.end - e.start) / 6e4);
+      const h = Math.max(22, dur / 60 * HOUR - 3);
+      const cls = ['ev'];
+      if (meet) cls.push('meet');
+      if (isPersonal(e)) cls.push('pv');
+      if (e.done) cls.push('done');
+      if (S.just === e.key) cls.push('just');
+      if (h < 44) cls.push('short');
+      const tm = h >= 44 && !narrow
+        ? `<div class="ev-tm"><span>${hm(e.start)}</span><span>${hm(e.end)}</span></div>`
+        : `<span class="ev-in">${hm(e.start)}</span>`;
+      const chk = meet || ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>';
+      cards += `<div class="${cls.join(' ')}" data-key="${esc(e.key)}" title="${esc(hm(e.start) + '–' + hm(e.end) + ' ' + e.title)}"
+        style="top:${m0 / 60 * HOUR + 1}px;height:${h}px;left:calc(${p.col / p.n * 100}% + 3px);width:calc(${100 / p.n}% - 6px);--c:${colorOf(e)}">
+        ${chk}<div class="ev-t">${esc(e.title)}</div>${tm}</div>`;
+    }
+    const isToday = +d === +today;
+    const now = new Date();
+    const nowLine = isToday ? `<div class="now" style="top:${(now.getHours() * 60 + now.getMinutes()) / 60 * HOUR}px"></div>` : '';
+    cols += `<div class="wv-col ${isToday ? 'today' : ''} ${i === 0 || i === 6 ? 'we' : ''}" data-date="${ymd(d)}">${cards}${nowLine}</div>`;
+  });
+
+  const heads = days.map((d, i) => `<div class="wh ${+d === +today ? 'today' : ''} ${i === 0 || i === 6 ? 'we' : ''}" data-date="${ymd(d)}"><span>${DOW3[d.getDay()]}</span><b>${d.getDate()}</b></div>`).join('');
+  const hours = [...Array(24)].map((_, h) => `<span style="top:${h * HOUR}px">${h ? pad(h) + ':00' : ''}</span>`).join('');
+  const dirCls = animate && S.dir ? (S.dir > 0 ? 'from-r' : 'from-l') : '';
+
+  grid.style.removeProperty('--weeks');
+  grid.innerHTML = `<div class="wv ${dirCls}" style="${animate ? '' : 'animation:none'}">
+    <div class="wv-head"><div class="gut"></div>${heads}</div>
+    <div class="wv-all"><div class="gut">全天</div><div class="wv-allgrid" style="grid-template-rows:repeat(${allRows}, var(--lane))">${allBars}</div></div>
+    <div class="wv-body" id="wvbody"><div class="wv-inner" style="height:${24 * HOUR}px">
+      <div class="wv-times">${hours}</div>
+      <div class="wv-cols">${cols}</div>
+    </div></div>
+  </div>`;
+
+  const body = $('#wvbody');
+  if (keepScroll != null) body.scrollTop = keepScroll;
+  else {
+    // 第一次打開這週：捲到最早的行程或早上 8 點（取較早）
+    const firstH = Math.min(8, ...shown.filter(e => !e.allDay && e.start >= ws && e.start < we).map(e => e.start.getHours()));
+    body.scrollTop = Math.max(0, firstH * HOUR - 12);
+    S.scrolled = ymd(S.weekStart);
+  }
+}
+
 /* ═════════ 讀取 ═════════ */
 async function reload({ animate = false } = {}) {
   const seq = ++S.seq;
-  const { gs, n } = weeksOf(S.cursor);
+  const { from, to } = rangeOf();
   setSyncing(true);
   try {
-    const evs = await S.store.listEvents(S.calendars.map(c => c.id), gs, addDays(gs, n * 7));
+    const evs = await S.store.listEvents(S.calendars.map(c => c.id), from, to);
     if (seq !== S.seq) return;
     S.events = evs;
     renderGrid(animate);
@@ -675,12 +820,16 @@ function openModal(html) {
 }
 function closeModal() { $('#modal').innerHTML = ''; }
 
-async function openEditor({ ev = null, date = null } = {}) {
+async function openEditor({ ev = null, date = null, time = null } = {}) {
   let master = null, rule = { kind: '', until: '' };
   if (ev?.recurringEventId) {
     try { master = await S.store.get(ev.calendarId, ev.recurringEventId); rule = parseRule(master.recurrence); } catch (err) { console.warn(err); }
   }
-  const base = ev || (() => { const d = date ? parseYmd(date) : startOfDay(new Date()); return { title: '', allDay: true, start: d, end: addDays(d, 1), colorId: WORK }; })();
+  const base = ev || (() => {
+    const d = date ? parseYmd(date) : startOfDay(new Date());
+    if (time) { const s = withTime(d, time); return { title: '', allDay: false, start: s, end: new Date(+s + 36e5), colorId: WORK }; }
+    return { title: '', allDay: true, start: d, end: addDays(d, 1), colorId: WORK };
+  })();
   const sd = startOfDay(base.start), ed = lastDay(base);
   const st = base.allDay ? '09:00' : hm(base.start);
   const et = base.allDay ? '10:00' : hm(base.end);
@@ -836,18 +985,19 @@ function choose(title, msg, buttons) {
 function renderSummary() {
   const el = $('#summary');
   if (!S.calendars.length) { el.innerHTML = ''; return; }
-  const m0 = S.cursor, m1 = new Date(m0.getFullYear(), m0.getMonth() + 1, 1);
+  const wk = S.view === 'week';
+  const m0 = wk ? S.weekStart : S.cursor, m1 = wk ? addDays(S.weekStart, 7) : new Date(m0.getFullYear(), m0.getMonth() + 1, 1);
   const today = startOfDay(new Date());
   const vis = S.events.filter(e => !S.hidden.has(e.calendarId) && !isRO(e));
   const inMonth = e => e.start >= m0 && e.start < m1;
   const tasks = vis.filter(e => !isMeeting(e) && inMonth(e));
   const done = tasks.filter(e => e.done).length;
   const todayLeft = vis.filter(e => !isMeeting(e) && !e.done && startOfDay(e.start) <= today && lastDay(e) >= today).length;
-  const isNow = m0.getMonth() === today.getMonth() && m0.getFullYear() === today.getFullYear();
+  const isNow = today >= m0 && today < m1;
   const pct = tasks.length ? Math.round(done / tasks.length * 100) : 0;
   el.innerHTML = `
-    <div class="s"><div class="k">本月完成</div><div class="v">${done}<small>/ ${tasks.length}</small></div><div class="sub">完成率 ${pct}%</div></div>
-    <div class="s"><div class="k">${isNow ? '今天還剩' : '本月未完成'}</div><div class="v ${isNow && !todayLeft ? 'good' : ''}">${isNow ? todayLeft : tasks.length - done}<small>項</small></div><div class="sub">${isNow ? (todayLeft ? '加油' : '今天都做完了') : '不含已完成'}</div></div>
+    <div class="s"><div class="k">${wk ? '本週完成' : '本月完成'}</div><div class="v">${done}<small>/ ${tasks.length}</small></div><div class="sub">完成率 ${pct}%</div></div>
+    <div class="s"><div class="k">${isNow ? '今天還剩' : wk ? '本週未完成' : '本月未完成'}</div><div class="v ${isNow && !todayLeft ? 'good' : ''}">${isNow ? todayLeft : tasks.length - done}<small>項</small></div><div class="sub">${isNow ? (todayLeft ? '加油' : '今天都做完了') : '不含已完成'}</div></div>
     <div class="meter" title="完成 ${done}・未完成 ${tasks.length - done}">
       <i class="m-done" style="flex-grow:${done}"></i><i class="m-left" style="flex-grow:${tasks.length - done || (tasks.length ? 0 : 1)}"></i>
     </div>`;
@@ -939,8 +1089,16 @@ function toast(msg, actionLabel, action) {
 
 /* ═════════ 事件綁定 ═════════ */
 function go(delta) {
-  S.cursor = delta === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-    : new Date(S.cursor.getFullYear(), S.cursor.getMonth() + delta, 1);
+  const t = new Date();
+  if (S.view === 'week') {
+    S.weekStart = delta === 0 ? addDays(startOfDay(t), -t.getDay()) : addDays(S.weekStart, 7 * delta);
+    const mid = addDays(S.weekStart, 3);
+    S.cursor = new Date(mid.getFullYear(), mid.getMonth(), 1);
+    S.scrolled = null;
+  } else {
+    S.cursor = delta === 0 ? new Date(t.getFullYear(), t.getMonth(), 1)
+      : new Date(S.cursor.getFullYear(), S.cursor.getMonth() + delta, 1);
+  }
   S.dir = delta;
   S.events = [];
   renderGrid(true);
@@ -966,6 +1124,7 @@ document.addEventListener('click', e => {
     case 'prev': return go(-1);
     case 'next': return go(1);
     case 'today': return go(0);
+    case 'view-month': case 'view-week': return setView(act.slice(5));
     case 'add': return openEditor({ date: S.openDay || ymd(new Date()) });
     case 'sync': reload(); fetchUpcoming(); return toast('已重新同步');
     case 'notify': return toggleNotify();
@@ -992,9 +1151,34 @@ document.addEventListener('click', e => {
     if (act === 'del') return deleteEv(ev);
     return openEditor({ ev });
   }
+  const col = e.target.closest('.wv-col');           // 週檢視：點空白時段 → 新增那個時間
+  if (col) {
+    const y = e.clientY - col.getBoundingClientRect().top;
+    const h = Math.max(0, Math.min(23, Math.floor(y / HOUR)));
+    return openEditor({ date: col.dataset.date, time: `${pad(h)}:00` });
+  }
   const dateEl = e.target.closest('#grid [data-date]');
   if (dateEl) return openDay(dateEl.dataset.date);
 });
+
+function setView(v) {
+  if (v === S.view) return;
+  const t = new Date();
+  if (v === 'week') {
+    const inMonth = S.cursor.getMonth() === t.getMonth() && S.cursor.getFullYear() === t.getFullYear();
+    const ref = inMonth ? t : S.cursor;
+    S.weekStart = addDays(startOfDay(ref), -ref.getDay());
+    S.scrolled = null;
+  } else {
+    const mid = addDays(S.weekStart, 3);
+    S.cursor = new Date(mid.getFullYear(), mid.getMonth(), 1);
+  }
+  S.view = v;
+  localStorage.setItem('mycal-view', v);
+  S.dir = 0; S.events = [];
+  renderGrid(true);
+  reload({ animate: true });
+}
 
 document.addEventListener('submit', e => {
   const f = e.target.closest('.quick');
