@@ -805,20 +805,14 @@ function renderSummary() {
   const inMonth = e => e.start >= m0 && e.start < m1;
   const tasks = vis.filter(e => !isMeeting(e) && inMonth(e));
   const done = tasks.filter(e => e.done).length;
-  const late = tasks.filter(e => !e.done && lastDay(e) < today).length;
-  const left = tasks.length - done - late;
   const todayLeft = vis.filter(e => !isMeeting(e) && !e.done && startOfDay(e.start) <= today && lastDay(e) >= today).length;
-  const meets = vis.filter(e => isMeeting(e) && inMonth(e));
-  const hours = Math.round(meets.reduce((a, e) => a + (e.end - e.start), 0) / 36e5);
   const isNow = m0.getMonth() === today.getMonth() && m0.getFullYear() === today.getFullYear();
   const pct = tasks.length ? Math.round(done / tasks.length * 100) : 0;
   el.innerHTML = `
     <div class="s"><div class="k">本月完成</div><div class="v">${done}<small>/ ${tasks.length}</small></div><div class="sub">完成率 ${pct}%</div></div>
-    <div class="s"><div class="k">${isNow ? '今天還剩' : '本月未完成'}</div><div class="v ${isNow && !todayLeft ? 'good' : ''}">${isNow ? todayLeft : left + late}<small>項</small></div><div class="sub">${isNow ? (todayLeft ? '加油' : '今天都做完了') : '不含已完成'}</div></div>
-    <div class="s"><div class="k">逾期未完成</div><div class="v ${late ? 'warn' : ''}">${late}<small>項</small></div><div class="sub">${late ? '點日期打開處理' : '沒有拖延'}</div></div>
-    <div class="s"><div class="k">本月會議</div><div class="v">${meets.length}<small>場</small></div><div class="sub">約 ${hours} 小時</div></div>
-    <div class="meter" title="完成 ${done}・逾期 ${late}・待做 ${left}">
-      <i class="m-done" style="flex-grow:${done || 0}"></i><i class="m-late" style="flex-grow:${late || 0}"></i><i class="m-left" style="flex-grow:${left || (tasks.length ? 0 : 1)}"></i>
+    <div class="s"><div class="k">${isNow ? '今天還剩' : '本月未完成'}</div><div class="v ${isNow && !todayLeft ? 'good' : ''}">${isNow ? todayLeft : tasks.length - done}<small>項</small></div><div class="sub">${isNow ? (todayLeft ? '加油' : '今天都做完了') : '不含已完成'}</div></div>
+    <div class="meter" title="完成 ${done}・未完成 ${tasks.length - done}">
+      <i class="m-done" style="flex-grow:${done}"></i><i class="m-left" style="flex-grow:${tasks.length - done || (tasks.length ? 0 : 1)}"></i>
     </div>`;
 }
 
