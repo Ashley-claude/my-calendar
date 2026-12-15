@@ -214,19 +214,45 @@ class GoogleStore {
 /* ═════════ 資料層：Apps Script 小幫手（不會過期，不用登入） ═════════ */
 class ScriptStore extends GoogleStore {
   constructor(url, key) { super(); this.url = url; this.key = key; }
-  async api(path, opts = {}) {
-    let res;
-    try {
-      res = await fetch(this.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // text/plain 不會觸發跨網域預檢
-        body: JSON.stringify({ key: this.key, path, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : undefined }),
-      });
-    } catch (err) { throw new Error('連不到小幫手，檢查網路'); }
-    const j = await res.json();
-    if (j.status === 403) throw new Error('通行碼不對，請重新打開連線連結');
+  async send(payload) {
+    let j = null, lastErr = null;
+    for (let i = 0; i < 3 && !j; i++) {             // 小幫手偶爾會回應失敗：最多再試兩次
+      if (i) await new Promise(r => setTimeout(r, 700 * i));
+      try {
+        const res = await fetch(this.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // text/plain 不會觸發跨網域預檢
+          body: JSON.stringify({ key: this.key, ...payload }),
+        });
+        j = await res.json();
+      } catch (err) { lastErr = err; }
+    }
+    if (!j) { console.warn(lastErr); throw new Error('連不到小幫手，檢查網路'); }
+    if (j.status === 403 && !Array.isArray(j.body)) throw new Error('通行碼不對，請重新貼上連線碼');
+    return j;
+  }
+  unwrap(j) {
     if (j.status >= 400) throw new Error(j.body?.error?.message || ('錯誤 ' + j.status));
     return j.status === 204 ? null : j.body;
+  }
+  async api(path, opts = {}) {
+    return this.unwrap(await this.send({ path, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : undefined }));
+  }
+  // 好幾個日曆一次查完（只等一次小幫手啟動）
+  async listEvents(calIds, min, max, query = '') {
+    const batch = calIds.map(id => {
+      const q = new URLSearchParams({ timeMin: min.toISOString(), timeMax: max.toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '2500' });
+      if (query) q.set('q', query);
+      return { path: `/calendars/${encodeURIComponent(id)}/events?${q}`, method: 'GET' };
+    });
+    const j = await this.send({ batch });
+    if (!Array.isArray(j.body)) return super.listEvents(calIds, min, max, query);   // 舊版小幫手：退回一個一個查
+    const out = [];
+    j.body.forEach((r, i) => {
+      if (r.status >= 400) return;                  // 某個日曆讀不到就略過，不影響其他
+      for (const g of (r.body && r.body.items) || []) if (g.status !== 'cancelled' && g.start) out.push(fromGoogle(g, calIds[i]));
+    });
+    return out;
   }
 }
 const SCRIPT_LS = 'mycal-script';
