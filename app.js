@@ -102,6 +102,7 @@ function fromGoogle(g, calendarId) {
     recurringEventId: g.recurringEventId || null,
     title, done, allDay, start, end, colorId: g.colorId || null,
     link: g.htmlLink || null,
+    ord: g.extendedProperties?.private?.ord != null ? +g.extendedProperties.private.ord : null,   // 同一天的手動排序
   };
 }
 function gTimes(allDay, start, end) {
@@ -185,7 +186,7 @@ class GoogleStore {
       writable: c.accessRole === 'owner' || c.accessRole === 'writer', primary: !!c.primary,
     }));
   }
-  async listEvents(calIds, min, max) {
+  async listEvents(calIds, min, max, query = '') {
     const all = await Promise.all(calIds.map(async id => {
       const out = [];
       let pageToken = '';
@@ -195,6 +196,7 @@ class GoogleStore {
           singleEvents: 'true', orderBy: 'startTime', maxResults: '2500',
         });
         if (pageToken) q.set('pageToken', pageToken);
+        if (query) q.set('q', query);
         const r = await this.api(`/calendars/${encodeURIComponent(id)}/events?${q}`);
         for (const g of r.items || []) if (g.status !== 'cancelled' && g.start) out.push(fromGoogle(g, id));
         pageToken = r.nextPageToken || '';
@@ -286,7 +288,11 @@ class DemoStore {
       { id: 'holiday', name: '節日', color: '#2e8b57', writable: false, primary: false },
     ];
   }
-  async listEvents(calIds, min, max) {
+  async listEvents(calIds, min, max, query = '') {
+    const all = await this.listAll(calIds, min, max);
+    return query ? all.filter(e => e.title.toLowerCase().includes(query.toLowerCase())) : all;
+  }
+  async listAll(calIds, min, max) {
     const out = [];
     for (const g of this.d.events) {
       if (!calIds.includes(g.calendarId)) continue;
@@ -437,6 +443,7 @@ function sortKey(a, b) {
   return (b.c1 - b.c0) - (a.c1 - a.c0)
     || (!!a.meet - !!b.meet)
     || (a.e.done - b.e.done)
+    || ((a.e.ord ?? 1e9) - (b.e.ord ?? 1e9))
     || (b.e.allDay - a.e.allDay)
     || (a.e.start - b.e.start)
     || a.e.title.localeCompare(b.e.title);
@@ -698,6 +705,81 @@ function renderWeek(animate = false) {
   }
 }
 
+/* ═════════ 手機：長按清單裡的待辦 → 點日期搬過去 ═════════ */
+let pressT = null, pressAt = null;
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch' || !useInline()) return;
+  const row = e.target.closest('#inline .ag');
+  if (!row || row.classList.contains('meet') || row.classList.contains('ro') || e.target.closest('.chk, .del')) return;
+  pressAt = { x: e.clientX, y: e.clientY };
+  clearTimeout(pressT);
+  pressT = setTimeout(() => startMoveMode(row.dataset.key), 450);
+});
+document.addEventListener('pointermove', e => {
+  if (pressAt && Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 8) { clearTimeout(pressT); pressAt = null; }
+});
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { clearTimeout(pressT); pressAt = null; }));
+function startMoveMode(key) {
+  const ev = findEv(key);
+  if (!ev) return;
+  S.moveKey = key;
+  S.suppressClick = true;
+  setTimeout(() => { S.suppressClick = false; }, 500);
+  navigator.vibrate?.(12);
+  document.body.classList.add('moving');
+  let bar = $('#movebar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'movebar'; document.body.appendChild(bar); }
+  bar.innerHTML = `<span>點月曆上的日期，把「<b>${esc(ev.title)}</b>」移過去</span><button>取消</button>`;
+  bar.hidden = false;
+}
+function endMoveMode() {
+  S.moveKey = null;
+  document.body.classList.remove('moving');
+  const bar = $('#movebar');
+  if (bar) bar.hidden = true;
+}
+
+/* ═════════ 當天清單：上下拖曳排優先順序（存在事件的 extendedProperties.private.ord） ═════════ */
+let reKey = null;
+document.addEventListener('dragstart', e => {
+  const row = e.target.closest?.('.ag.rd');
+  if (!row) return;
+  reKey = row.dataset.key;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', reKey);
+  requestAnimationFrame(() => row.classList.add('re-drag'));
+});
+document.addEventListener('dragover', e => {
+  if (!reKey) return;
+  const row = e.target.closest?.('.ag.rd');
+  document.querySelectorAll('.ins-b, .ins-a').forEach(x => x.classList.remove('ins-b', 'ins-a'));
+  if (!row || row.dataset.key === reKey) return;
+  e.preventDefault();
+  const r = row.getBoundingClientRect();
+  row.classList.add(e.clientY < r.top + r.height / 2 ? 'ins-b' : 'ins-a');
+});
+document.addEventListener('dragend', () => {
+  reKey = null;
+  document.querySelectorAll('.re-drag, .ins-b, .ins-a').forEach(x => x.classList.remove('re-drag', 'ins-b', 'ins-a'));
+});
+document.addEventListener('drop', async e => {
+  if (!reKey) return;
+  const row = e.target.closest?.('.ag.rd');
+  if (!row) return;
+  e.preventDefault();
+  const before = row.classList.contains('ins-b');
+  const keys = [...row.parentElement.querySelectorAll('.ag.rd')].map(r => r.dataset.key).filter(k => k !== reKey);
+  let idx = keys.indexOf(row.dataset.key) + (before ? 0 : 1);
+  keys.splice(idx, 0, reKey);
+  reKey = null;
+  const changed = [];
+  keys.forEach((k, i) => { const ev = findEv(k); if (ev && ev.ord !== (i + 1) * 10) { ev.ord = (i + 1) * 10; changed.push(ev); } });
+  renderGrid(); if (S.openDay) renderDrawer();
+  await run(async () => {
+    for (const ev of changed) await S.store.patch(ev.calendarId, ev.id, { extendedProperties: { private: { ord: String(ev.ord) } } });
+  }, '順序已更新');
+});
+
 /* ═════════ 週檢視拖曳：拖卡片改時間／換天，拖下緣改長度（滑鼠；手機用點開編輯） ═════════ */
 let wdrag = null;
 function dragLabel(card, text) {
@@ -780,6 +862,7 @@ async function reload({ animate = false } = {}) {
     if (seq !== S.seq) return;
     S.events = evs;
     saveCache();
+    if (!S.odAt || Date.now() - S.odAt > 12e4) { S.odAt = Date.now(); fetchOverdue(); }
     renderGrid(animate);
     if (S.openDay) renderDrawer();
   } catch (err) {
@@ -977,7 +1060,7 @@ function openDay(dateStr) {
   $('#drawer').classList.add('open');
   setTimeout(() => $('#sheet .quick input')?.focus(), 250);
 }
-function closeDrawer() { if (WIDGET || useInline()) return; $('#drawer').classList.remove('open'); S.openDay = null; }
+function closeDrawer() { if (WIDGET || useInline()) return; $('#drawer').classList.remove('open'); S.openDay = null; document.activeElement?.blur?.(); }
 function ensureInlineDay() {                   // 手機月檢視一定有選一天：本月就選今天，不然選 1 號
   if (!useInline()) return;
   const t = new Date(), c = S.cursor;
@@ -1023,7 +1106,8 @@ function renderDrawer() {
   let n = 0;
   const row = e => {
     const ro = isRO(e);
-    return `<li class="ag ${e.done ? 'done' : ''} ${ro ? 'ro' : ''} ${isPersonal(e) ? 'pv' : ''} ${S.just === e.key ? 'just' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${n++ * 35}ms">
+    const canSort = !ro && !e.done;
+    return `<li class="ag ${e.done ? 'done' : ''} ${ro ? 'ro' : ''} ${isPersonal(e) ? 'pv' : ''} ${canSort ? 'rd' : ''} ${S.just === e.key ? 'just' : ''}" data-key="${esc(e.key)}" draggable="${canSort}" style="--c:${colorOf(e)};animation-delay:${n++ * 35}ms">
       <div class="when">${when(e)}</div>
       <span class="line"></span>
       <div class="what"><small>${esc(label(e))}</small><span class="t">${esc(e.title)}</span></div>
@@ -1036,7 +1120,7 @@ function renderDrawer() {
       <div class="what"><small>${esc(shortName(calById(e.calendarId) || { name: '' }))} · 會議</small><span class="t">${esc(e.title)}</span></div>
       <span class="go">↗</span>
     </li>`;
-  const sortT = (a, b) => (b.allDay - a.allDay) || (a.start - b.start);
+  const sortT = (a, b) => ((a.ord ?? 1e9) - (b.ord ?? 1e9)) || (b.allDay - a.allDay) || (a.start - b.start);
 
   const total = tasks.length, doneN = finished.length;
   const C = 2 * Math.PI * 17, pct = total ? doneN / total : 0;
@@ -1271,7 +1355,42 @@ function renderSummary() {
     <div class="s"><div class="k">${isNow ? '今天還剩' : wk ? '本週未完成' : '本月未完成'}</div><div class="v ${isNow && !todayLeft ? 'good' : ''}">${isNow ? todayLeft : tasks.length - done}<small>項</small></div><div class="sub">${isNow ? (todayLeft ? '加油' : '今天都做完了') : '不含已完成'}</div></div>
     <div class="meter" title="完成 ${done}・未完成 ${tasks.length - done}">
       <i class="m-done" style="flex-grow:${done}"></i><i class="m-left" style="flex-grow:${tasks.length - done || (tasks.length ? 0 : 1)}"></i>
-    </div>`;
+    </div>
+    ${S.overdue?.length ? `<button class="od" data-act="overdue" title="過去 30 天沒做完的待辦">逾期 ${S.overdue.length} 項 · 全部移到今天</button>` : ''}`;
+}
+
+/* ═════════ 逾期待辦：過去 30 天沒做完的，一鍵移到今天 ═════════ */
+async function fetchOverdue() {
+  if (!S.store || !S.calendars.length || WIDGET) return;
+  const t = startOfDay(new Date());
+  try {
+    const ids = writableCals().map(c => c.id);
+    const list = await S.store.listEvents(ids, addDays(t, -30), t);
+    S.overdue = list.filter(e => !isMeeting(e) && !isRO(e) && !e.done && !S.hidden.has(e.calendarId) && lastDay(e) < t)
+      .sort((a, b) => a.start - b.start);
+  } catch { return; }
+  renderSummary();
+}
+async function moveOverdue() {
+  const list = S.overdue || [];
+  if (!list.length) return;
+  const names = list.slice(0, 6).map(e => `・${md(e.start)} ${e.title}`).join('\n') + (list.length > 6 ? `\n…還有 ${list.length - 6} 項` : '');
+  const ok = await choose(`把 ${list.length} 項逾期待辦移到今天？`, names, [
+    { v: 'go', label: '全部移到今天', cls: 'primary' }, { v: null, label: '取消', cls: 'ghost' }]);
+  if (!ok) return;
+  const t = startOfDay(new Date());
+  let n = 0, fail = 0;
+  for (const e of list) {
+    let s, en;
+    if (e.allDay) { s = t; en = addDays(t, Math.max(1, dayDiff(e.start, e.end))); }
+    else { s = withTime(t, hm(e.start)); en = new Date(+s + (e.end - e.start)); }
+    try { await S.store.patch(e.calendarId, e.id, gTimes(e.allDay, s, en)); n++; } catch { fail++; }
+    toast(`移動中 ${n + fail} / ${list.length}`);
+  }
+  S.overdue = [];
+  toast(fail ? `移好 ${n} 項，${fail} 項失敗` : `已把 ${n} 項移到今天 ✦`);
+  await reload();
+  fetchOverdue();
 }
 
 /* ═════════ 色系與深淺色 ═════════ */
@@ -1384,10 +1503,20 @@ function go(delta) {
 
 document.addEventListener('click', e => {
   if (S.suppressClick) { S.suppressClick = false; return; }   // 剛拖完，不要當成點擊
+  if (S.moveKey) {                              // 手機「搬移模式」：點日期就搬過去
+    const dc = e.target.closest('.dcell');
+    const ev = findEv(S.moveKey);
+    if (dc && ev) { endMoveMode(); moveOrCopy(ev, parseYmd(dc.dataset.date), false); return; }
+    if (e.target.closest('#movebar') || !e.target.closest('#grid')) { endMoveMode(); return; }
+    return;
+  }
   const act = e.target.closest('[data-act]')?.dataset.act;
   // 彈窗：點背景或取消才關
   if (act === 'close-modal' && e.target === e.target.closest('.wrap')) return closeModal();
   if (act === 'close-modal-btn') return closeModal();
+  const gt = e.target.closest('[data-goto]');
+  if (gt) return gotoDate(gt.dataset.goto);
+  if (act === 'overdue' && e.target.closest('#modal')) { closeModal(); return moveOverdue(); }
   if (e.target.closest('#modal, #confirm')) return;
   if (!e.target.closest('#pop, [data-act=calendars], [data-act=theme]')) $('#pop').innerHTML = '';
   const tp = e.target.closest('[data-theme-pick]'), mp = e.target.closest('[data-mode-pick]');
@@ -1408,6 +1537,9 @@ document.addEventListener('click', e => {
     case 'notify': return toggleNotify();
     case 'calendars': return toggleCalendars();
     case 'theme': return toggleThemePanel();
+    case 'overdue': closeModal(); return moveOverdue();
+    case 'search': return openSearch();
+    case 'review': return openReview();
     case 'save-conn': {
       const v = ($('#conncode')?.value || '').trim().replace(/^.*#connect=/, '');
       if (!v) return;
@@ -1504,12 +1636,117 @@ document.addEventListener('keydown', e => {
     if ($('#pop').innerHTML) return ($('#pop').innerHTML = '');
     if (S.openDay) return closeDrawer();
   }
-  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('#modal').innerHTML || S.openDay) return;
-  if (e.key === 'ArrowLeft') go(-1);
-  if (e.key === 'ArrowRight') go(1);
-  if (e.key === 't') go(0);
-  if (e.key === 'n') openEditor({ date: ymd(new Date()) });
+  const drawerOpen = $('#drawer').classList.contains('open');
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('#modal').innerHTML || drawerOpen) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') go(-1);
+  else if (k === 'ArrowRight') go(1);
+  else if (k === 't') go(0);
+  else if (k === 'n') openEditor({ date: S.openDay || ymd(new Date()) });
+  else if (k === 'w') setView('week');
+  else if (k === 'm') setView('month');
+  else if (k === 'r') openReview();
+  else if (k === '/') { e.preventDefault(); openSearch(); }
+  else if (k === '?') showKeys();
 });
+
+/* ═════════ 每週回顧 ═════════ */
+async function openReview() {
+  const t = startOfDay(new Date());
+  const ws = addDays(t, -t.getDay()), we = addDays(ws, 7);
+  const m = openModal(`<div class="modal review"><div class="rv-load">整理這週的資料…</div></div>`);
+  let all = [];
+  try { all = await S.store.listEvents(S.calendars.map(c => c.id), addDays(ws, -7), addDays(ws, 14)); }
+  catch (err) { m.innerHTML = `<p>讀不到資料：${esc(err.message)}</p>`; return; }
+  if (!$('#modal .review')) return;
+  const vis = all.filter(e => !S.hidden.has(e.calendarId) && !isRO(e));
+  const tasksIn = (a, b) => vis.filter(e => !isMeeting(e) && e.start >= a && e.start < b);
+  const wk = tasksIn(ws, we), prev = tasksIn(addDays(ws, -7), ws), next = tasksIn(we, addDays(we, 7)).sort((a, b) => a.start - b.start);
+  const done = wk.filter(e => e.done).length, pct = wk.length ? Math.round(done / wk.length * 100) : 0;
+  const prevPct = prev.length ? Math.round(prev.filter(e => e.done).length / prev.length * 100) : null;
+  const meets = vis.filter(e => isMeeting(e) && e.start >= ws && e.start < we);
+  const mh = Math.round(meets.reduce((a, e) => a + (e.end - e.start), 0) / 36e5 * 10) / 10;
+  const late = (S.overdue || []).slice().sort((a, b) => a.start - b.start);
+  const maxDay = Math.max(1, ...[...Array(7)].map((_, i) => wk.filter(e => +startOfDay(e.start) === +addDays(ws, i)).length));
+  const bars = [...Array(7)].map((_, i) => {
+    const d = addDays(ws, i), list = wk.filter(e => +startOfDay(e.start) === +d), dn = list.filter(e => e.done).length;
+    return `<div class="rv-day ${+d === +t ? 'today' : ''}" title="${md(d)}：完成 ${dn} / ${list.length}">
+      <div class="rv-col"><i class="left" style="height:${(list.length - dn) / maxDay * 100}%"></i><i class="done" style="height:${dn / maxDay * 100}%"></i></div>
+      <b>${list.length ? `${dn}/${list.length}` : '–'}</b><span>${['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][i]}</span></div>`;
+  }).join('');
+  const diff = prevPct == null ? '' : pct - prevPct;
+  const lateRows = late.slice(0, 5).map(e => `<button class="sr" data-goto="${ymd(startOfDay(e.start))}" style="--c:${colorOf(e)}">
+      <span class="sd">${md(e.start)}<small>拖了 ${dayDiff(e.start, t)} 天</small></span><i></i><span class="st">${esc(e.title)}</span><span class="sm"></span></button>`).join('');
+  const nextRows = next.slice(0, 8).map(e => `<button class="sr" data-goto="${ymd(startOfDay(e.start))}" style="--c:${colorOf(e)}">
+      <span class="sd">${md(e.start)}<small>週${WD[e.start.getDay()]}</small></span><i></i><span class="st">${esc(e.title)}</span><span class="sm">${e.allDay ? '' : hm(e.start)}</span></button>`).join('');
+  m.innerHTML = `
+    <header class="rv-h"><div><div class="rv-t">This Week</div><div class="rv-r">${MON3[ws.getMonth()]} ${ws.getDate()} – ${MON3[addDays(we, -1).getMonth()]} ${addDays(we, -1).getDate()}</div></div>
+      <button class="x" data-act="close-modal-btn" aria-label="關閉">✕</button></header>
+    <div class="rv-stats">
+      <div><span>完成</span><b>${done}<small>/ ${wk.length}</small></b><em>${pct}%</em></div>
+      <div><span>比上週</span><b class="${diff === '' ? '' : diff >= 0 ? 'up' : 'down'}">${diff === '' ? '–' : (diff >= 0 ? '+' : '') + diff}<small>${diff === '' ? '' : '%'}</small></b><em>上週 ${prevPct ?? '–'}${prevPct == null ? '' : '%'}</em></div>
+      <div><span>會議</span><b>${meets.length}<small>場</small></b><em>約 ${mh} 小時</em></div>
+    </div>
+    <div class="rv-chart">${bars}</div>
+    ${late.length ? `<div class="ssec">拖最久的 · ${late.length}</div>${lateRows}
+      <div class="rv-act"><button class="od" data-act="overdue">全部移到今天</button></div>` : '<div class="ssec">拖最久的</div><div class="shint">沒有逾期的待辦，太棒了 ✦</div>'}
+    <div class="ssec">下週 · ${next.length}</div>${nextRows || '<div class="shint">下週還沒有待辦</div>'}`;
+}
+
+/* ═════════ 快速鍵說明 ═════════ */
+function showKeys() {
+  const keys = [['N', '新增待辦'], ['T', '回到今天'], ['← →', '上一個／下一個月（週）'], ['M', '月檢視'], ['W', '週檢視'],
+    ['/', '搜尋'], ['R', '每週回顧'], ['Esc', '關閉視窗'], ['?', '顯示這個說明']];
+  openModal(`<div class="modal keys"><h2>快速鍵</h2><ul>${keys.map(([a, b]) => `<li><kbd>${a}</kbd><span>${b}</span></li>`).join('')}</ul>
+    <div class="actions"><span class="grow"></span><button class="btn" data-act="close-modal-btn">好</button></div></div>`);
+}
+
+/* ═════════ 搜尋：前後一年內的待辦和行程 ═════════ */
+let searchT, searchSeq = 0;
+function openSearch() {
+  const m = openModal(`<div class="modal search">
+    <div class="sbar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="sq" placeholder="搜尋待辦，例：郭律、週報" autocomplete="off" enterkeyhint="search"></div>
+    <div class="sres"><div class="shint">前後一年內的待辦和行程都找得到</div></div></div>`);
+  const inp = $('#sq', m);
+  setTimeout(() => inp.focus(), 30);
+  inp.addEventListener('input', () => { clearTimeout(searchT); searchT = setTimeout(() => runSearch(inp.value.trim()), 350); });
+}
+async function runSearch(q) {
+  const box = $('#modal .sres');
+  if (!box) return;
+  if (!q) { box.innerHTML = '<div class="shint">前後一年內的待辦和行程都找得到</div>'; return; }
+  const seq = ++searchSeq;
+  box.innerHTML = '<div class="shint">搜尋中…</div>';
+  const t = startOfDay(new Date());
+  let list = [];
+  try { list = await S.store.listEvents(S.calendars.map(c => c.id), addDays(t, -365), addDays(t, 366), q); }
+  catch (err) { if (seq === searchSeq) box.innerHTML = `<div class="shint">搜尋失敗：${esc(err.message)}</div>`; return; }
+  if (seq !== searchSeq || !$('#modal .sres')) return;
+  list = list.filter(e => !S.hidden.has(e.calendarId));
+  if (!list.length) { box.innerHTML = `<div class="shint">找不到「${esc(q)}」</div>`; return; }
+  const up = list.filter(e => lastDay(e) >= t).sort((a, b) => a.start - b.start);
+  const past = list.filter(e => lastDay(e) < t).sort((a, b) => b.start - a.start);
+  const hl = s => esc(s).replace(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), m => `<mark>${m}</mark>`);
+  const row = e => `<button class="sr ${e.done ? 'done' : ''}" data-goto="${ymd(startOfDay(e.start))}" style="--c:${colorOf(e)}">
+      <span class="sd">${md(e.start)}<small>週${WD[e.start.getDay()]}</small></span><i></i>
+      <span class="st">${hl(e.title)}</span><span class="sm">${e.allDay ? '' : hm(e.start)}${isMeeting(e) ? ' · 會議' : ''}</span></button>`;
+  box.innerHTML = (up.length ? `<div class="ssec">接下來 · ${up.length}</div>${up.slice(0, 40).map(row).join('')}` : '')
+    + (past.length ? `<div class="ssec">過去 · ${past.length}</div>${past.slice(0, 40).map(row).join('')}` : '');
+}
+function gotoDate(dateStr) {                  // 跳到某一天並打開那天
+  const d = parseYmd(dateStr);
+  closeModal();
+  if (S.view === 'week') S.weekStart = addDays(d, -d.getDay());
+  S.cursor = new Date(d.getFullYear(), d.getMonth(), 1);
+  S.events = [];
+  S.dir = 0;
+  S.scrolled = null;
+  S.openDay = dateStr;
+  renderGrid(true);
+  reload({ animate: true }).then(() => openDay(dateStr));
+}
 
 // 拖曳：直接拖 = 移動；按住 Option（Alt）拖 = 複製
 let dragKey = null;
