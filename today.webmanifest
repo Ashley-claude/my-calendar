@@ -4,7 +4,7 @@
   "short_name": "Today",
   "description": "今天的待辦和會議，小小一塊放在桌面",
   "start_url": "./today.html",
-  "scope": "./",
+  "scope": "./today.html",
   "display": "standalone",
   "background_color": "#eef1f5",
   "theme_color": "#eef1f5",
