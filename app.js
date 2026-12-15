@@ -416,11 +416,13 @@ const calById = id => S.calendars.find(c => c.id === id);
 const calColor = ev => soften(calById(ev.calendarId)?.color || '#5b7fa6');
 // 顏色邏輯：一般工作待辦＝主題主色（安靜）；有狀態的才用各自的顏色（跳出來）
 const ACCENT = 'var(--accent)';
+// 顯示用的狀態色：私人＝橘、重要＝玫瑰粉（只改畫面，不動 Google 的 colorId）
+const SHOW_COLOR = { '2': 'hsl(28 80% 54%)', '6': 'hsl(338 52% 56%)' };   // '2' = 私人
+const statusColor = id => !id || id === WORK ? ACCENT : SHOW_COLOR[id] || soften(GCOLORS[id]) || ACCENT;
 function colorOf(ev) {
   if (isMeeting(ev) || isRO(ev)) return calColor(ev);                       // 會議、節日：用日曆本身的顏色
   if (!ev.colorId && !calById(ev.calendarId)?.primary) return calColor(ev);  // 公司日曆的請假、全天活動：維持公司的顏色
-  if (!ev.colorId || ev.colorId === WORK) return ACCENT;                    // 一般工作（含舊資料沒設狀態的）
-  return (GCOLORS[ev.colorId] && soften(GCOLORS[ev.colorId])) || ACCENT;
+  return statusColor(ev.colorId);                                           // 一般工作＝主色；其他照狀態
 }
 const findEv = key => S.events.find(e => e.key === key);
 const writableCals = () => S.calendars.filter(c => c.writable);
@@ -1243,7 +1245,7 @@ async function openEditor({ ev = null, date = null, time = null } = {}) {
   const et = base.allDay ? '10:00' : hm(base.end);
   const repeatOpts = REPEATS.map(r => `<option value="${r.v}" ${r.v === rule.kind ? 'selected' : ''}>${r.label}</option>`).join('')
     + (rule.kind === 'CUSTOM' ? '<option value="CUSTOM" selected>自訂（保留原本的設定）</option>' : '');
-  const pills = STATUSES.map(s => `<label class="pill"><input type="radio" name="status" value="${s.id || ''}" ${(base.colorId || null) === s.id ? 'checked' : ''}><span style="--c:${!s.id || s.id === WORK ? ACCENT : soften(GCOLORS[s.id])}">${s.label}</span></label>`).join('')
+  const pills = STATUSES.map(s => `<label class="pill"><input type="radio" name="status" value="${s.id || ''}" ${(base.colorId || null) === s.id ? 'checked' : ''}><span style="--c:${statusColor(s.id)}">${s.label}</span></label>`).join('')
     + (base.colorId && !STATUSES.some(s => s.id === base.colorId) ? `<label class="pill"><input type="radio" name="status" value="${base.colorId}" checked><span style="--c:${soften(GCOLORS[base.colorId])}">自訂色</span></label>` : '');
   const calSel = !ev && writableCals().length > 1
     ? `<label class="f"><span>放在哪個日曆</span><select name="cal">${writableCals().map(c => `<option value="${esc(c.id)}" ${c.id === S.defaultCal ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : '';
