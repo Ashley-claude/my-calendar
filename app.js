@@ -149,15 +149,28 @@ function ruleFor(kind, rule, start, until, allDay) {
 
 /* ═════════ 資料層：Google 日曆 ═════════ */
 class AuthError extends Error {}
+// 所有視窗（Chrome 分頁、Dock App、Today 小視窗）共用同一份憑證：一律拿最新的那份
+function sharedToken() {
+  try { const t = JSON.parse(localStorage.getItem(LS.token)); return t && t.exp > Date.now() ? t.t : null; } catch { return null; }
+}
 class GoogleStore {
   constructor() { this.token = null; }
   setToken(t) { this.token = t; }
-  async api(path, opts = {}) {
+  async api(path, opts = {}, retried = false) {
+    const fresh = sharedToken();
+    if (fresh) this.token = fresh;
+    const used = this.token;
     const res = await fetch('https://www.googleapis.com/calendar/v3' + path, {
       ...opts,
-      headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + used, 'Content-Type': 'application/json' },
     });
-    if (res.status === 401) throw new AuthError('expired');
+    if (res.status === 401) {
+      const now = sharedToken();
+      if (!retried && now && now !== used) { this.token = now; return this.api(path, opts, true); }   // 別的視窗剛續期 → 用新的再試一次
+      const err = new AuthError('expired');
+      err.token = used;
+      throw err;
+    }
     if (!res.ok) {
       let msg = res.status + '';
       try { msg = (await res.json()).error.message; } catch {}
@@ -646,6 +659,14 @@ function setSyncing(on) { $('[data-act=sync]').classList.toggle('spin', on); }
 function handleErr(err) {
   console.error(err);
   if (err instanceof AuthError) {        // 憑證過期：不擋畫面，下次點畫面時自動續期
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(LS.token)); } catch {}
+    if (saved && saved.t !== err.token && saved.exp > Date.now()) {   // 共用的已經是新的了：別清掉它，直接改用
+      S.store.setToken(saved.t);
+      S.needAuth = false; hideAuthPill();
+      reload();
+      return;
+    }
     localStorage.removeItem(LS.token);
     S.needAuth = true;
     showAuthPill();
@@ -1415,6 +1436,21 @@ function showAuthPill() {
   p.hidden = false;
 }
 function hideAuthPill() { const p = $('#authpill'); if (p) p.hidden = true; }
+
+// 別的視窗續期成功 → 這個視窗也跟著恢復
+window.addEventListener('storage', e => {
+  if (e.key !== LS.token || !e.newValue || S.mode !== 'google') return;
+  try {
+    const t = JSON.parse(e.newValue);
+    if (!t || t.exp <= Date.now()) return;
+    S.store.setToken(t.t);
+    if (S.needAuth) {
+      S.needAuth = false;
+      hideAuthPill();
+      if (!S.booted) boot(); else reload();
+    }
+  } catch {}
+});
 
 document.addEventListener('pointerdown', () => {
   if (S.mode !== 'google' || !S.tokenClient || S.refreshing) return;
