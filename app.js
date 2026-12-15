@@ -1406,7 +1406,7 @@ function renderSummary() {
     <div class="meter" title="完成 ${done}・未完成 ${tasks.length - done}">
       <i class="m-done" style="flex-grow:${done}"></i><i class="m-left" style="flex-grow:${tasks.length - done || (tasks.length ? 0 : 1)}"></i>
     </div>
-    ${S.overdue?.length ? `<button class="od" data-act="overdue" title="過去 30 天沒做完的待辦">逾期 ${S.overdue.length} 項 · 全部移到今天</button>` : ''}`;
+    ${(renderOdBadge(), '')}${S.overdue?.length ? `<button class="od" data-act="overdue-list" title="過去 30 天沒做完的待辦">逾期 ${S.overdue.length} 項 ›</button>` : ''}`;
 }
 
 /* ═════════ 逾期待辦：過去 30 天沒做完的，一鍵移到今天 ═════════ */
@@ -1421,6 +1421,57 @@ async function fetchOverdue() {
   } catch { return; }
   renderSummary();
 }
+/* 逾期清單：一項一項處理，或全部移到今天 */
+function openOverdue() {                       // 從左側欄滑出
+  const lp = $('#lpanel');
+  if (lp.classList.contains('open')) return closeLeft();
+  $('.lp-sheet', lp).innerHTML = `<header class="rv-h"><div><div class="rv-t">Overdue</div><div class="rv-r">過去 30 天沒做完的待辦</div></div>
+    <button class="x" data-act="close-left" aria-label="關閉">✕</button></header><div class="odlist"></div>`;
+  lp.classList.add('open');
+  $('[data-act=overdue-list]').classList.add('on');
+  renderOverdueList();
+}
+function closeLeft() { $('#lpanel').classList.remove('open'); $('[data-act=overdue-list]')?.classList.remove('on'); }
+function renderOdBadge() {
+  const b = $('#odBadge'), n = (S.overdue || []).length;
+  if (!b) return;
+  b.hidden = !n;
+  b.textContent = n > 99 ? '99+' : n;
+}
+function renderOverdueList() {
+  renderOdBadge();
+  const box = $('#lpanel.open .odlist');
+  if (!box) return;
+  const t = startOfDay(new Date());
+  const list = S.overdue || [];
+  if (!list.length) { box.innerHTML = '<div class="shint">沒有逾期的待辦了，太棒了 ✦</div>'; return; }
+  box.innerHTML = list.map(e => `<div class="odr" data-od="${esc(e.key)}" style="--c:${colorOf(e)}">
+      <button class="chk" data-od-act="done" title="標成完成" aria-label="完成"></button>
+      <button class="odt" data-goto="${ymd(startOfDay(e.start))}"><span>${esc(e.title)}</span><small>${md(e.start)}（${WD[e.start.getDay()]}）· 拖了 ${dayDiff(e.start, t)} 天</small></button>
+      <button class="btn odm" data-od-act="today">移到今天</button>
+    </div>`).join('') + `<div class="actions" style="padding:12px 8px 4px"><span class="grow"></span><button class="btn primary" data-act="overdue">全部移到今天</button></div>`;
+}
+async function overdueOne(key, kind) {
+  const e = (S.overdue || []).find(x => x.key === key);
+  if (!e) return;
+  S.overdue = S.overdue.filter(x => x.key !== key);       // 先從清單拿掉，手感即時
+  renderOverdueList(); renderSummary();
+  const t = startOfDay(new Date());
+  try {
+    if (kind === 'done') {
+      await S.store.patch(e.calendarId, e.id, { summary: DONE + e.title });
+      toast(`「${e.title}」標成完成 ✓`);
+    } else {
+      let s, en;
+      if (e.allDay) { s = t; en = addDays(t, Math.max(1, dayDiff(e.start, e.end))); }
+      else { s = withTime(t, hm(e.start)); en = new Date(+s + (e.end - e.start)); }
+      await S.store.patch(e.calendarId, e.id, gTimes(e.allDay, s, en));
+      toast(`「${e.title}」移到今天`);
+    }
+  } catch (err) { handleErr(err); S.overdue.push(e); renderOverdueList(); renderSummary(); }
+  reload();
+}
+
 async function moveOverdue() {
   const list = S.overdue || [];
   if (!list.length) return;
@@ -1567,6 +1618,10 @@ document.addEventListener('click', e => {
   const gt = e.target.closest('[data-goto]');
   if (gt) return gotoDate(gt.dataset.goto);
   if (act === 'overdue' && e.target.closest('#modal')) { closeModal(); return moveOverdue(); }
+  if (act === 'close-left') return closeLeft();
+  if (act === 'overdue' && e.target.closest('#lpanel')) { closeLeft(); return moveOverdue(); }
+  const oa = e.target.closest('[data-od-act]');
+  if (oa) return overdueOne(oa.closest('[data-od]').dataset.od, oa.dataset.odAct);
   if (e.target.closest('#modal, #confirm')) return;
   if (!e.target.closest('#pop, [data-act=calendars], [data-act=theme]')) $('#pop').innerHTML = '';
   const tp = e.target.closest('[data-theme-pick]'), mp = e.target.closest('[data-mode-pick]');
@@ -1588,6 +1643,7 @@ document.addEventListener('click', e => {
     case 'calendars': return toggleCalendars();
     case 'theme': return toggleThemePanel();
     case 'overdue': closeModal(); return moveOverdue();
+    case 'overdue-list': return openOverdue();
     case 'search': return openSearch();
     case 'review': return openReview();
     case 'save-conn': {
@@ -1685,6 +1741,7 @@ document.addEventListener('keydown', e => {
     if ($('#confirm').innerHTML) return $('#confirm').click();
     if ($('#modal').innerHTML) return closeModal();
     if ($('#pop').innerHTML) return ($('#pop').innerHTML = '');
+    if ($('#lpanel').classList.contains('open')) return closeLeft();
     if (S.openDay) return closeDrawer();
   }
   const drawerOpen = $('#drawer').classList.contains('open');
@@ -1789,6 +1846,7 @@ async function runSearch(q) {
 function gotoDate(dateStr) {                  // 跳到某一天並打開那天
   const d = parseYmd(dateStr);
   closeModal();
+  closeLeft();
   if (S.view === 'week') S.weekStart = addDays(d, -d.getDay());
   S.cursor = new Date(d.getFullYear(), d.getMonth(), 1);
   S.events = [];

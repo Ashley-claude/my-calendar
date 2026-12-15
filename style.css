@@ -1008,3 +1008,51 @@ body.moving .dcell.sel b { box-shadow: none; }
 .dots i.nt { background: transparent; box-shadow: inset 0 0 0 1.3px var(--c); }
 .quick .kt.note { color: #a0732e; background: color-mix(in oklab, #e0a54a 16%, transparent); }
 [data-mode=dark] .quick .kt.note { color: #f0c27a; }
+
+/* 逾期清單 */
+.modal.odl { width: min(520px, 100%); padding: 0 0 12px; }
+.odlist { padding: 4px 10px; max-height: 60vh; overflow-y: auto; }
+.odr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 10px; border-radius: 14px; border-left: 3px solid var(--c); margin: 4px 0; background: color-mix(in oklab, var(--c) 5%, transparent); animation: rise .3s ease-out both; }
+.odr .chk { width: 18px; height: 18px; }
+.odr .chk::after { width: 6.5px; height: 3.2px; border-width: 1.7px; }
+.odt { border: 0; background: transparent; text-align: left; cursor: pointer; display: grid; gap: 2px; min-width: 0; padding: 0; }
+.odt span { font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.odt small { font-size: 11px; color: #c4485c; }
+[data-mode=dark] .odt small { color: #f19aa8; }
+.btn.odm { height: 32px; padding: 0 12px; font-size: 12px; }
+
+/* 左側欄：逾期紅點＋滑出面板 */
+.rail button { position: relative; }
+.rail .badge {
+  position: absolute; top: 6px; right: 4px; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px;
+  background: #d9536a; color: #fff; font: 600 10px/17px var(--disp); font-style: normal; text-align: center;
+  box-shadow: 0 0 0 2px var(--bg), 0 2px 6px rgba(217, 83, 106, .4);
+}
+#lpanel .lp-scrim { position: fixed; inset: 0; z-index: 19; background: color-mix(in oklab, var(--ink) 10%, transparent); opacity: 0; pointer-events: none; transition: opacity .25s; }
+#lpanel.open .lp-scrim { opacity: 1; pointer-events: auto; }
+#lpanel .lp-sheet {
+  position: fixed; top: 14px; bottom: 14px; left: 80px; width: min(400px, calc(100vw - 100px)); z-index: 20;
+  background: color-mix(in oklab, var(--paper) 72%, transparent); backdrop-filter: blur(36px) saturate(1.6); -webkit-backdrop-filter: blur(36px) saturate(1.6);
+  border: 1px solid color-mix(in oklab, #fff 60%, transparent); border-radius: 24px; box-shadow: var(--hl), var(--e3);
+  display: flex; flex-direction: column; overflow: hidden;
+  transform: translateX(-24px); opacity: 0; pointer-events: none; transition: transform .3s cubic-bezier(.2, .8, .2, 1), opacity .2s;
+}
+#lpanel.open .lp-sheet { transform: none; opacity: 1; pointer-events: auto; }
+[data-mode=dark] #lpanel .lp-sheet { background: color-mix(in oklab, var(--paper) 80%, transparent); border-color: rgba(255, 255, 255, .08); }
+#lpanel .odlist { flex: 1; overflow-y: auto; max-height: none; padding: 4px 12px 16px; }
+@media (max-width: 720px) {
+  .rail button[data-act=overdue-list] { display: none; }
+  #lpanel .lp-sheet { left: 0; right: 0; top: auto; bottom: 0; width: 100vw; height: 80dvh; border-radius: 24px 24px 0 0; transform: translateY(40px); }
+}
+
+/* ═════════ 待辦跟底色拉開：底色加深、外框加深、左邊實心色條 ═════════ */
+:root { --ev-bg: 24%; --ev-bd: 48%; --ev-tx: 78%; }
+[data-mode=dark] { --ev-bg: 32%; --ev-bd: 52%; --ev-tx: 38%; }
+.bar:not(.pv):not(.note):not(.ro):not(.done):not(.cl) {
+  box-shadow: inset 3px 0 0 color-mix(in oklab, var(--c) 88%, var(--ink)), var(--hl), 0 1px 2px color-mix(in oklab, var(--c) 25%, transparent), 0 3px 8px color-mix(in oklab, var(--c) 14%, transparent);
+  padding-left: 9px;
+}
+.ev:not(.pv):not(.note):not(.meet):not(.done) {
+  box-shadow: inset 3px 0 0 color-mix(in oklab, var(--c) 88%, var(--ink)), var(--hl), 0 1px 2px color-mix(in oklab, var(--c) 22%, transparent), 0 4px 12px color-mix(in oklab, var(--c) 12%, transparent);
+}
+.bar.ro { background: color-mix(in oklab, var(--c) 14%, var(--paper)); }
