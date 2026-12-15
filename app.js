@@ -623,6 +623,7 @@ function renderWeek(animate = false) {
 
 /* ═════════ 讀取 ═════════ */
 async function reload({ animate = false } = {}) {
+  if (S.needAuth) return;                 // 等續期完成再抓
   const seq = ++S.seq;
   const { from, to } = rangeOf();
   setSyncing(true);
@@ -630,6 +631,7 @@ async function reload({ animate = false } = {}) {
     const evs = await S.store.listEvents(S.calendars.map(c => c.id), from, to);
     if (seq !== S.seq) return;
     S.events = evs;
+    saveCache();
     renderGrid(animate);
     if (S.openDay) renderDrawer();
   } catch (err) {
@@ -642,9 +644,10 @@ function setSyncing(on) { $('[data-act=sync]').classList.toggle('spin', on); }
 
 function handleErr(err) {
   console.error(err);
-  if (err instanceof AuthError) {
+  if (err instanceof AuthError) {        // 憑證過期：不擋畫面，下次點畫面時自動續期
     localStorage.removeItem(LS.token);
-    showGate('連線過期了（Google 每小時要重新確認一次），點一下就能繼續。');
+    S.needAuth = true;
+    showAuthPill();
     return;
   }
   toast('出錯了：' + err.message);
@@ -1262,6 +1265,66 @@ setInterval(fetchUpcoming, 5 * 6e4);
 setInterval(checkNotify, 30e3);
 
 /* ═════════ 登入與啟動 ═════════ */
+// 上次的日曆和行程先存著：憑證過期時也能立刻看到畫面
+function saveCache() {
+  if (S.mode !== 'google') return;
+  try {
+    localStorage.setItem('mycal-cache', JSON.stringify({
+      calendars: S.calendars,
+      events: S.events.map(e => ({ ...e, start: +e.start, end: +e.end })),
+    }));
+  } catch {}
+}
+function loadCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem('mycal-cache'));
+    if (!c || !c.calendars?.length) return false;
+    S.calendars = c.calendars;
+    S.events = (c.events || []).map(e => ({ ...e, start: new Date(e.start), end: new Date(e.end) }));
+    return true;
+  } catch { return false; }
+}
+
+// 續期：在使用者點畫面的那一下請 Google 發新憑證（已同意過 → 小視窗一閃就關）
+let tokenWaiters = [];
+function settleToken(err) {
+  const ws = tokenWaiters; tokenWaiters = [];
+  ws.forEach(w => (err ? w.reject(err) : w.resolve()));
+}
+function requestToken(prompt = '') {
+  return new Promise((resolve, reject) => {
+    tokenWaiters.push({ resolve, reject });
+    const hint = localStorage.getItem('mycal-hint');
+    S.tokenClient.requestAccessToken(hint ? { prompt, login_hint: hint } : { prompt });
+  });
+}
+function tokenLeft() {
+  try { const t = JSON.parse(localStorage.getItem(LS.token)); return t ? t.exp - Date.now() : -1; } catch { return -1; }
+}
+function showAuthPill() {
+  let p = $('#authpill');
+  if (!p) {
+    p = document.createElement('button');
+    p.id = 'authpill';
+    p.innerHTML = '<span>↻</span> 點一下畫面就會繼續同步';
+    document.body.appendChild(p);
+  }
+  p.hidden = false;
+}
+function hideAuthPill() { const p = $('#authpill'); if (p) p.hidden = true; }
+
+document.addEventListener('pointerdown', () => {
+  if (S.mode !== 'google' || !S.tokenClient || S.refreshing) return;
+  if (!localStorage.getItem('mycal-signed')) return;
+  if (!S.needAuth && tokenLeft() > 5 * 6e4) return;      // 還很新，不用續
+  S.refreshing = true;
+  $('#authpill')?.classList.add('busy');
+  requestToken('')
+    .then(() => { if (!S.booted) boot(); else reload(); })
+    .catch(() => { S.needAuth = tokenLeft() <= 0; if (S.needAuth) showAuthPill(); })
+    .finally(() => { S.refreshing = false; $('#authpill')?.classList.remove('busy'); });
+}, true);
+
 function showGate(msg) {
   const g = $('#gate');
   g.hidden = false;
@@ -1272,6 +1335,9 @@ function showGate(msg) {
 async function boot() {
   $('#gate').hidden = true;
   try { S.calendars = await S.store.listCalendars(); } catch (err) { return handleErr(err); }
+  S.booted = true;
+  const me = S.calendars.find(c => c.primary);
+  if (me && me.id.includes('@')) localStorage.setItem('mycal-hint', me.id);   // 多帳號時直接選這個
   const w = writableCals();
   if (!w.some(c => c.id === S.defaultCal)) S.defaultCal = (w.find(c => c.primary) || w[0])?.id || null;
   renderChips();
@@ -1307,18 +1373,33 @@ async function start() {
     client_id: CFG.googleClientId,
     scope: 'https://www.googleapis.com/auth/calendar',
     callback: resp => {
-      if (resp.error) return showGate('沒有連上：' + resp.error);
+      if (resp.error) {
+        settleToken(resp);
+        if (!localStorage.getItem('mycal-signed')) showGate('沒有連上：' + resp.error);
+        return;
+      }
       const exp = Date.now() + (resp.expires_in - 60) * 1000;
       localStorage.setItem(LS.token, JSON.stringify({ t: resp.access_token, exp }));
       localStorage.setItem('mycal-signed', '1');
       S.store.setToken(resp.access_token);
-      boot();
+      S.needAuth = false;
+      hideAuthPill();
+      const first = !tokenWaiters.length;     // 從登入畫面來的
+      settleToken();
+      if (first) boot();
     },
+    error_callback: err => settleToken(err),   // 小視窗被擋或被關掉
   });
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(LS.token)); } catch {}
   if (saved && saved.exp > Date.now()) { S.store.setToken(saved.t); boot(); }
-  else showGate(localStorage.getItem('mycal-signed') ? '點一下繼續（Google 每小時要重新確認一次）。' : '連上之後，這裡的待辦會跟你的 Google 日曆、手機同步。');
+  else if (localStorage.getItem('mycal-signed')) {
+    // 登入過、只是憑證過期：先秀上次的畫面，點一下就續期
+    S.needAuth = true;
+    if (loadCache()) { renderChips(); renderGrid(true); paintBell(); }
+    showAuthPill();
+  }
+  else showGate('連上之後，這裡的待辦會跟你的 Google 日曆、手機同步。');
 }
 
 start();
