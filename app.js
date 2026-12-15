@@ -209,6 +209,39 @@ class GoogleStore {
   remove(cal, id) { return this.api(`/calendars/${encodeURIComponent(cal)}/events/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
 }
 
+/* ═════════ 資料層：Apps Script 小幫手（不會過期，不用登入） ═════════ */
+class ScriptStore extends GoogleStore {
+  constructor(url, key) { super(); this.url = url; this.key = key; }
+  async api(path, opts = {}) {
+    let res;
+    try {
+      res = await fetch(this.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // text/plain 不會觸發跨網域預檢
+        body: JSON.stringify({ key: this.key, path, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : undefined }),
+      });
+    } catch (err) { throw new Error('連不到小幫手，檢查網路'); }
+    const j = await res.json();
+    if (j.status === 403) throw new Error('通行碼不對，請重新打開連線連結');
+    if (j.status >= 400) throw new Error(j.body?.error?.message || ('錯誤 ' + j.status));
+    return j.status === 204 ? null : j.body;
+  }
+}
+const SCRIPT_LS = 'mycal-script';
+function scriptConn() { try { const c = JSON.parse(localStorage.getItem(SCRIPT_LS)); return c && c.u && c.k ? c : null; } catch { return null; } }
+// 連線連結：…/my-calendar/#connect=<代碼>，打開一次就記住
+function takeConnectLink() {
+  const m = location.hash.match(/^#connect=([A-Za-z0-9_-]+)$/);
+  if (!m) return false;
+  try {
+    const json = decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))));
+    const c = JSON.parse(json);
+    if (c.u && c.k) localStorage.setItem(SCRIPT_LS, JSON.stringify({ u: c.u, k: c.k }));
+  } catch {}
+  history.replaceState(null, '', location.pathname + location.search);
+  return true;
+}
+
 /* ═════════ 資料層：示範模式（存在瀏覽器裡，行為模仿 Google） ═════════ */
 class DemoStore {
   constructor() {
@@ -1391,7 +1424,7 @@ setInterval(checkNotify, 30e3);
 /* ═════════ 登入與啟動 ═════════ */
 // 上次的日曆和行程先存著：憑證過期時也能立刻看到畫面
 function saveCache() {
-  if (S.mode !== 'google') return;
+  if (S.mode !== 'google') return;   // 小幫手模式 mode 也是 google
   try {
     localStorage.setItem('mycal-cache', JSON.stringify({
       calendars: S.calendars,
@@ -1439,7 +1472,7 @@ function hideAuthPill() { const p = $('#authpill'); if (p) p.hidden = true; }
 
 // 別的視窗續期成功 → 這個視窗也跟著恢復
 window.addEventListener('storage', e => {
-  if (e.key !== LS.token || !e.newValue || S.mode !== 'google') return;
+  if (e.key !== LS.token || !e.newValue || S.mode !== 'google' || S.viaScript) return;
   try {
     const t = JSON.parse(e.newValue);
     if (!t || t.exp <= Date.now()) return;
@@ -1453,7 +1486,7 @@ window.addEventListener('storage', e => {
 });
 
 document.addEventListener('pointerdown', () => {
-  if (S.mode !== 'google' || !S.tokenClient || S.refreshing) return;
+  if (S.mode !== 'google' || S.viaScript || !S.tokenClient || S.refreshing) return;
   if (!localStorage.getItem('mycal-signed')) return;
   if (!S.needAuth && tokenLeft() > 5 * 6e4) return;      // 還很新，不用續
   S.refreshing = true;
@@ -1505,6 +1538,15 @@ async function start() {
     const b = $('#banner');
     b.hidden = false;
     b.textContent = '示範模式：資料只存在這個瀏覽器裡。填好 config.js 的 Google 用戶端 ID 後，就會改成讀寫你的 Google 日曆。';
+    return boot();
+  }
+  const linked = takeConnectLink();
+  const sc = scriptConn();
+  if (sc) {                                    // 走小幫手：不需要 Google 登入、不會過期
+    S.viaScript = true;
+    S.store = new ScriptStore(sc.u, sc.k);
+    if (loadCache()) { renderChips(); if (WIDGET) showToday(); renderGrid(true); }
+    if (linked) toast('已連上小幫手，之後不用再登入');
     return boot();
   }
   S.store = new GoogleStore();
