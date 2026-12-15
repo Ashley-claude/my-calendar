@@ -800,3 +800,41 @@ body.widget .ag:hover .del { opacity: 1; }
 .conn { display: flex; gap: 8px; align-items: center; }
 .conn input { flex: 1; min-width: 0; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); padding: 0 12px; font: 13px var(--sans); }
 .conn.ok { font-size: 13px; color: color-mix(in oklab, #3c8f6b 85%, var(--ink)); padding: 6px 4px; }
+
+/* ═════════ 手機月檢視：上月曆（日期＋小圓點）、下清單 ═════════ */
+.inline-day { display: none; }
+@media (max-width: 720px) {
+  body[data-view=month]:not(.widget) .grid { flex: none; grid-template-rows: repeat(var(--weeks, 5), 50px); }
+  body[data-view=month]:not(.widget) .inline-day {
+    display: block; flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    border-top: 1px solid var(--line); background: color-mix(in oklab, var(--paper) 35%, transparent);
+  }
+  .drow { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); animation: rise .4s cubic-bezier(.2, .7, .2, 1) both; }
+  .dcell {
+    border: 0; background: transparent; padding: 4px 0 0; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    cursor: pointer; font-family: var(--disp); color: var(--ink); -webkit-tap-highlight-color: transparent;
+  }
+  .dcell b { font-weight: 400; font-size: 15px; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; transition: background .15s, color .15s; }
+  .dcell.we b { color: color-mix(in oklab, var(--accent) 55%, var(--mute)); }
+  .dcell.out b { color: var(--dim); }
+  .dcell.today b { color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--accent) 60%, transparent); }
+  .dcell.sel b { background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 12px color-mix(in oklab, var(--accent) 35%, transparent); font-weight: 600; }
+  .dots { display: flex; gap: 3px; height: 5px; align-items: center; }
+  .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--c); }
+  .dots i.dn { opacity: .35; }
+  .dots i.plus { background: var(--dim); width: 3px; height: 3px; }
+  .dots.alld i { background: color-mix(in oklab, #3c8f6b 80%, var(--paper)); opacity: 1; }
+
+  .inline-day .ih { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px 8px; }
+  .inline-day .ih .wd { font-family: var(--serif); font-style: italic; font-size: 22px; color: var(--ink); margin-right: 8px; }
+  .inline-day .ih .dm { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
+  .inline-day .ring { width: 40px; height: 40px; }
+  .inline-day .ring svg { width: 40px; height: 40px; }
+  .inline-day .quick { padding: 0 14px 6px; }
+  .inline-day .quick .kt { left: 22px; }
+  .inline-day .quick kbd { display: none; }
+  .inline-day .list { padding: 0 8px 24px; overflow: visible; }
+  .inline-day .ag { grid-template-columns: 48px 3px minmax(0, 1fr) auto auto; gap: 0 12px; padding: 10px 10px; }
+  .inline-day .ag .del { opacity: 1; }
+  .inline-day .sec { padding: 14px 10px 6px; }
+}

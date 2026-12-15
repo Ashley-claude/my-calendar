@@ -461,6 +461,7 @@ function renderMonth(animate = false) {
   const month = S.cursor.getMonth();
   const narrow = window.innerWidth <= 720;
   const shown = S.events.filter(e => !S.hidden.has(e.calendarId));
+  if (useInline()) return renderMonthDots(gs, n, today, month, shown, animate);
 
   let html = '';
   for (let w = 0; w < n; w++) {
@@ -540,6 +541,33 @@ function renderMonth(animate = false) {
     html += `<div class="week ${dirCls}" data-ws="${ymd(ws)}" style="grid-template-rows:var(--head) repeat(${rows},var(--lane)) 1fr;${delay}">${cells}${bars}</div>`;
   }
   grid.innerHTML = html;
+}
+
+/* ═════════ 手機月曆：日期＋小圓點，下方顯示選取那天 ═════════ */
+function renderMonthDots(gs, n, today, month, shown, animate) {
+  ensureInlineDay();
+  const grid = $('#grid');
+  let html = '';
+  for (let w = 0; w < n; w++) {
+    let cells = '';
+    for (let c = 0; c < 7; c++) {
+      const d = addDays(gs, w * 7 + c);
+      const list = shown.filter(e => startOfDay(e.start) <= d && lastDay(e) >= d);
+      const cls = ['dcell'];
+      if (d.getMonth() !== month) cls.push('out');
+      if (+d === +today) cls.push('today');
+      if (ymd(d) === S.openDay) cls.push('sel');
+      if (c === 0 || c === 6) cls.push('we');
+      const allDone = list.length && list.filter(e => !isMeeting(e) && !isRO(e)).every(e => e.done);
+      const dots = list.slice(0, 3).map(e => `<i style="--c:${colorOf(e)}" class="${e.done ? 'dn' : ''}"></i>`).join('')
+        + (list.length > 3 ? '<i class="plus"></i>' : '');
+      cells += `<button class="${cls.join(' ')}" data-date="${ymd(d)}"><b>${d.getDate()}</b><span class="dots ${allDone ? 'alld' : ''}">${dots}</span></button>`;
+    }
+    html += `<div class="drow" style="${animate ? `animation-delay:${w * 35}ms` : 'animation:none'}">${cells}</div>`;
+  }
+  grid.style.setProperty('--weeks', n);
+  grid.innerHTML = html;
+  renderDrawer();
 }
 
 /* ═════════ 週檢視 ═════════ */
@@ -867,13 +895,22 @@ function eventsOn(d) {
     .filter(e => !S.hidden.has(e.calendarId) && startOfDay(e.start) <= d && lastDay(e) >= d)
     .sort((a, b) => (a.done - b.done) || (b.allDay - a.allDay) || (a.start - b.start));
 }
+// 手機的月檢視：不開側邊抽屜，那天的清單直接顯示在月曆下方
+const useInline = () => !WIDGET && S.view === 'month' && window.innerWidth <= 720;
 function openDay(dateStr) {
   S.openDay = dateStr;
+  if (useInline()) { renderGrid(); renderDrawer(); return; }
   renderDrawer();
   $('#drawer').classList.add('open');
   setTimeout(() => $('#sheet .quick input')?.focus(), 250);
 }
-function closeDrawer() { if (WIDGET) return; $('#drawer').classList.remove('open'); S.openDay = null; }
+function closeDrawer() { if (WIDGET || useInline()) return; $('#drawer').classList.remove('open'); S.openDay = null; }
+function ensureInlineDay() {                   // 手機月檢視一定有選一天：本月就選今天，不然選 1 號
+  if (!useInline()) return;
+  const t = new Date(), c = S.cursor;
+  const inMonth = (d) => d && d.getMonth() === c.getMonth() && d.getFullYear() === c.getFullYear();
+  if (!S.openDay || !inMonth(parseYmd(S.openDay))) S.openDay = inMonth(t) ? ymd(t) : ymd(c);
+}
 function showToday() {                         // 小視窗：永遠顯示今天
   const t = new Date();
   S.weekStart = addDays(startOfDay(t), -t.getDay());
@@ -889,7 +926,9 @@ function renderDrawer() {
   const todo = tasks.filter(e => !e.done);
   const finished = tasks.filter(e => e.done);
   const meets = all.filter(isMeeting).sort((a, b) => a.start - b.start);
-  const keep = document.activeElement?.name === 'q' ? $('#sheet .quick input').value : '';
+  const inline = useInline();
+  const host = inline ? $('#inline') : $('#sheet');
+  const keep = document.activeElement?.name === 'q' ? host.querySelector('.quick input')?.value || '' : '';
   const delBtn = '<button class="del" data-act="del" title="刪除" aria-label="刪除"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>';
 
   // 議程列：左時間｜彩色直線｜分類小字＋標題｜右側圓圈
@@ -940,7 +979,18 @@ function renderDrawer() {
   if (meets.length) list += `<li class="sec">會議 <em>${meets.length}</em></li>` + meets.map(meetRow).join('');
 
   const pv = S.quickKind === 'pv';
-  $('#sheet').innerHTML = `
+  host.innerHTML = inline ? `
+    <header class="ih">
+      <div><span class="wd">${WDE[d.getDay()]}</span><span class="dm">${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}</span></div>
+      ${total ? ring : ''}
+    </header>
+    <form class="quick" data-date="${S.openDay}">
+      <button type="button" class="kt ${pv ? 'pv' : ''}" data-kind-toggle title="點一下切換工作／私人">${pv ? '私人' : '工作'}</button>
+      <input name="q" placeholder="${pv ? '新增私人待辦，例：週六早上10點 瑜伽' : '新增工作待辦，例：明天下午3點 開會'}" autocomplete="off" enterkeyhint="done" value="${esc(keep)}">
+      <kbd>↵</kbd>
+      <div class="nlp" hidden></div>
+    </form>
+    <ul class="list">${list}</ul>` : `
     <header>
       <div class="hd">
         <div class="wd">${WDE[d.getDay()]}</div>
@@ -958,7 +1008,7 @@ function renderDrawer() {
       <div class="nlp" hidden></div>
     </form>
     <ul class="list">${list}</ul>`;
-  if (keep) $('#sheet .quick input').focus();
+  if (keep) host.querySelector('.quick input')?.focus();
 }
 
 /* ═════════ 編輯視窗 ═════════ */
@@ -1254,6 +1304,7 @@ function go(delta) {
   }
   S.dir = delta;
   S.events = [];
+  if (useInline()) S.openDay = null;           // 讓 ensureInlineDay 重選
   renderGrid(true);
   reload({ animate: true });
 }
@@ -1425,7 +1476,10 @@ grid.addEventListener('dragend', () => {
 });
 
 let resizeT;
-window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => renderGrid(), 120); });
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => {
+  if (!useInline() && !WIDGET && !$('#drawer').classList.contains('open')) S.openDay = null;   // 從手機寬度變回電腦寬度
+  renderGrid();
+}, 120); });
 // 從手機、Google、AI 改過的東西，回到這頁就會更新
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.store && S.calendars.length) { reload(); fetchUpcoming(); } });
 setInterval(() => { if (!document.hidden && S.calendars.length) reload(); }, 2 * 6e4);
