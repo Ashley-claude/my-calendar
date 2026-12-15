@@ -35,6 +35,34 @@ const REPEATS = [
 ];
 const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 const WD = ['日', '一', '二', '三', '四', '五', '六'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MON3 = MONTHS.map(m => m.slice(0, 3));
+const WDE = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const THEMES = [
+  { id: 'd', name: '霧藍墨藍', sw: ['#eef1f5', '#dce6f2', '#2f4a6b', '#1f2a3a'] },
+  { id: 'b', name: '灰紫深梅', sw: ['#efecf1', '#e8ddeb', '#7a4e7e', '#2a2230'] },
+  { id: 'c', name: '燕麥鼠尾草', sw: ['#f3efe8', '#e3eadf', '#5f8069', '#2e2b26'] },
+  { id: 'a', name: '霧紫杏桃', sw: ['#f4eef6', '#fce3da', '#e0846f', '#2d2442'] },
+];
+
+// 把 Google 給的鮮豔顏色收斂成同一個柔和調性（只換顯示，不改 Google 資料）
+const softCache = {};
+function soften(hex) {
+  if (!hex) return hex;
+  if (softCache[hex]) return softCache[hex];
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+  let h = 0, s = 0;
+  if (max !== min) {
+    const d = max - min;
+    s = l > .5 ? d / (2 - max - min) : d / (max + min);
+    h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60;
+  }
+  const out = s < .08 ? `hsl(${Math.round(h)} 8% 52%)` : `hsl(${Math.round(h)} ${Math.round(Math.min(s, .5) * 100)}% 52%)`;
+  return (softCache[hex] = out);
+}
 
 /* ═════════ 小工具 ═════════ */
 const $ = (s, r = document) => r.querySelector(s);
@@ -299,8 +327,8 @@ const S = {
   seq: 0,
 };
 const calById = id => S.calendars.find(c => c.id === id);
-const calColor = ev => calById(ev.calendarId)?.color || '#5b7fa6';
-const colorOf = ev => (ev.colorId && GCOLORS[ev.colorId]) || calColor(ev);
+const calColor = ev => soften(calById(ev.calendarId)?.color || '#5b7fa6');
+const colorOf = ev => (ev.colorId && GCOLORS[ev.colorId] && soften(GCOLORS[ev.colorId])) || calColor(ev);
 const findEv = key => S.events.find(e => e.key === key);
 const writableCals = () => S.calendars.filter(c => c.writable);
 const isRO = ev => calById(ev.calendarId)?.writable === false;   // 唯讀（例如節日）
@@ -314,7 +342,7 @@ function shortName(c) {
 }
 function renderChips() {
   $('#chips').innerHTML = writableCals().length < 2 ? '' : writableCals().map(c =>
-    `<button class="chip ${S.hidden.has(c.id) ? 'off' : ''}" data-chip="${esc(c.id)}" style="--c:${c.color}" title="${esc(c.name)}（點一下開／關）">${esc(shortName(c))}</button>`).join('');
+    `<button class="chip ${S.hidden.has(c.id) ? 'off' : ''}" data-chip="${esc(c.id)}" style="--c:${soften(c.color)}" title="${esc(c.name)}（點一下開／關）">${esc(shortName(c))}</button>`).join('');
 }
 function toggleCal(id) {
   S.hidden.has(id) ? S.hidden.delete(id) : S.hidden.add(id);
@@ -334,8 +362,10 @@ function weeksOf(cursor) {
 }
 
 function renderTitle() {
-  $('#title').innerHTML = `<span class="y">${S.cursor.getFullYear()}</span><small>年</small>${S.cursor.getMonth() + 1}<small>月</small>`;
-  document.title = `${S.cursor.getFullYear()}年${S.cursor.getMonth() + 1}月 · 我的日曆`;
+  $('#title').innerHTML = `<span class="m">${MONTHS[S.cursor.getMonth()]}</span><span class="y">${S.cursor.getFullYear()}</span>`;
+  document.title = `${MONTHS[S.cursor.getMonth()]} ${S.cursor.getFullYear()} · 我的日曆`;
+  const t = new Date();
+  $('#logo').innerHTML = `<small>${MON3[t.getMonth()].toUpperCase()}</small><b>${t.getDate()}</b>`;
 }
 
 function sortKey(a, b) {
@@ -349,6 +379,7 @@ function sortKey(a, b) {
 
 function renderGrid(animate = false) {
   renderTitle();
+  renderSummary();                              // 先畫摘要，格子高度才算得準
   const grid = $('#grid');
   const { gs, n } = weeksOf(S.cursor);
   grid.style.setProperty('--weeks', n);
@@ -387,7 +418,8 @@ function renderGrid(animate = false) {
         l++;
       }
     }
-    const visible = lanes.length <= maxLanes ? lanes.length : maxLanes - 1;
+    const visible = lanes.length <= maxLanes ? lanes.length : Math.max(1, maxLanes - 1);
+    const moreInHead = lanes.length > maxLanes && visible + 1 > maxLanes;   // 空間太小 → 「+N」放在日期旁
     const hiddenPerDay = Array(7).fill(0);
     for (const it of items) if (it.lane >= visible) for (let c = it.c0; c <= it.c1; c++) hiddenPerDay[c]++;
     const hasMore = hiddenPerDay.some(Boolean);
@@ -398,9 +430,10 @@ function renderGrid(animate = false) {
       const cls = ['cell', 'c' + c];
       if (d.getMonth() !== month) cls.push('out');
       if (+d === +today) cls.push('today');
-      const label = d.getDate() === 1 && !narrow ? `${d.getMonth() + 1}月1日` : d.getDate();
+      if (c === 0 || c === 6) cls.push('we');
+      const label = d.getDate() === 1 && !narrow ? `${MON3[d.getMonth()]} 1` : d.getDate();
       const tasks = inWeek.filter(e => !isMeeting(e) && !isRO(e) && startOfDay(e.start) <= d && lastDay(e) >= d);
-      const cnt = tasks.length && !narrow ? `<span class="cnt ${tasks.every(e => e.done) ? 'all' : ''}">${tasks.filter(e => e.done).length}/${tasks.length}</span>` : '';
+      const cnt = tasks.length && !narrow ? `<span class="cnt ${tasks.every(e => e.done) ? 'all' : ''} ${S.cheer === ymd(d) ? 'celebrate' : ''}">${tasks.filter(e => e.done).length}/${tasks.length}</span>` : '';
       cells += `<div class="${cls.join(' ')}" data-date="${ymd(d)}" style="grid-column:${c + 1};grid-row:1/-1"><span class="num">${label}</span>${cnt}</div>`;
     }
     let bars = '';
@@ -418,6 +451,7 @@ function renderGrid(animate = false) {
       const cls = ['bar'];
       if (ro) cls.push('ro');
       if (e.done) cls.push('done');
+      if (S.just === e.key) cls.push('just');
       if (startOfDay(e.start) < ws) cls.push('cl');
       if (lastDay(e) >= we) cls.push('cr');
       const tm = !e.allDay && it.c0 === it.c1 ? `<span class="tm">${hm(e.start)}</span>` : '';
@@ -426,11 +460,14 @@ function renderGrid(animate = false) {
       bars += `<div class="${cls.join(' ')}" draggable="${!ro}" data-key="${esc(e.key)}" title="${esc(e.title)}" style="grid-column:${it.c0 + 1}/${it.c1 + 2};grid-row:${it.lane + 2};--c:${colorOf(e)}${src}">${chk}<span class="t">${esc(e.title)}</span>${tm}</div>`;
     }
     for (let c = 0; c < 7; c++) {
-      if (hiddenPerDay[c]) bars += `<button class="more" data-date="${ymd(addDays(ws, c))}" style="grid-column:${c + 1};grid-row:${visible + 2}">還有 ${hiddenPerDay[c]} 項</button>`;
+      if (hiddenPerDay[c]) bars += moreInHead
+        ? `<button class="more head" data-date="${ymd(addDays(ws, c))}" style="grid-column:${c + 1};grid-row:1">+${hiddenPerDay[c]}</button>`
+        : `<button class="more" data-date="${ymd(addDays(ws, c))}" style="grid-column:${c + 1};grid-row:${visible + 2}">還有 ${hiddenPerDay[c]} 項</button>`;
     }
-    const rows = visible + (hasMore ? 1 : 0);
-    const delay = animate ? `animation-delay:${w * 45}ms` : 'animation:none';
-    html += `<div class="week" data-ws="${ymd(ws)}" style="grid-template-rows:var(--head) repeat(${rows},var(--lane)) 1fr;${delay}">${cells}${bars}</div>`;
+    const rows = visible + (hasMore && !moreInHead ? 1 : 0);
+    const delay = animate ? `animation-delay:${w * 40}ms` : 'animation:none';
+    const dirCls = animate && S.dir ? (S.dir > 0 ? 'from-r' : 'from-l') : '';
+    html += `<div class="week ${dirCls}" data-ws="${ymd(ws)}" style="grid-template-rows:var(--head) repeat(${rows},var(--lane)) 1fr;${delay}">${cells}${bars}</div>`;
   }
   grid.innerHTML = html;
 }
@@ -472,11 +509,18 @@ async function run(fn, okMsg) {
 
 async function toggleDone(ev) {
   ev.done = !ev.done;                       // 先畫，讓手感即時
+  S.just = ev.key;
+  if (ev.done) {   // 那天全部完成 → 計數閃一下
+    const d = startOfDay(ev.start);
+    const day = S.events.filter(e => !isMeeting(e) && !isRO(e) && !S.hidden.has(e.calendarId) && startOfDay(e.start) <= d && lastDay(e) >= d);
+    if (day.length && day.every(e => e.done)) S.cheer = ymd(d);
+  }
   renderGrid(); if (S.openDay) renderDrawer();
+  S.just = S.cheer = null;
   try {
     await S.store.patch(ev.calendarId, ev.id, { summary: (ev.done ? DONE : '') + ev.title });
   } catch (err) { handleErr(err); }
-  reload();
+  setTimeout(reload, 1200);                  // 讓打勾、劃線動畫播完再同步
 }
 
 function copyBody(ev, s, e) {
@@ -555,7 +599,7 @@ function renderDrawer() {
     const st = statusOf(e.colorId);
     const tm = e.allDay ? (dayDiff(e.start, lastDay(e)) ? `${md(e.start)}–${md(lastDay(e))}` : '') : hm(e.start);
     const ro = isRO(e);
-    return `<li class="row ${e.done ? 'done' : ''} ${ro ? 'ro' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${i * 30}ms">
+    return `<li class="row ${e.done ? 'done' : ''} ${ro ? 'ro' : ''} ${S.just === e.key ? 'just' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${i * 30}ms">
       ${ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>'}
       <span class="dot"></span>
       <span class="t">${esc(e.title)}${e.recurringEventId ? ' <span class="src">↻</span>' : ''}</span>
@@ -575,7 +619,7 @@ function renderDrawer() {
     </li>`).join('') : '';
   $('#sheet').innerHTML = `
     <header>
-      <div><div class="dd">${d.getDate()}</div><div class="dm">${d.getFullYear()} 年 ${d.getMonth() + 1} 月 · 週${WD[d.getDay()]}</div></div>
+      <div><div class="dd">${d.getDate()}</div><div class="dm">${WDE[d.getDay()]} · ${MONTHS[d.getMonth()]} ${d.getFullYear()}</div></div>
       <button class="x" data-act="close-drawer" aria-label="關閉">✕</button>
     </header>
     <form class="quick" data-date="${S.openDay}">
@@ -605,8 +649,8 @@ async function openEditor({ ev = null, date = null } = {}) {
   const et = base.allDay ? '10:00' : hm(base.end);
   const repeatOpts = REPEATS.map(r => `<option value="${r.v}" ${r.v === rule.kind ? 'selected' : ''}>${r.label}</option>`).join('')
     + (rule.kind === 'CUSTOM' ? '<option value="CUSTOM" selected>自訂（保留原本的設定）</option>' : '');
-  const pills = STATUSES.map(s => `<label class="pill"><input type="radio" name="status" value="${s.id || ''}" ${(base.colorId || null) === s.id ? 'checked' : ''}><span style="--c:${s.id ? GCOLORS[s.id] : (ev ? calColor(ev) : calById(S.defaultCal)?.color || '#5b7fa6')}">${s.label}</span></label>`).join('')
-    + (base.colorId && !STATUSES.some(s => s.id === base.colorId) ? `<label class="pill"><input type="radio" name="status" value="${base.colorId}" checked><span style="--c:${GCOLORS[base.colorId]}">自訂色</span></label>` : '');
+  const pills = STATUSES.map(s => `<label class="pill"><input type="radio" name="status" value="${s.id || ''}" ${(base.colorId || null) === s.id ? 'checked' : ''}><span style="--c:${s.id ? soften(GCOLORS[s.id]) : (ev ? calColor(ev) : soften(calById(S.defaultCal)?.color || '#5b7fa6'))}">${s.label}</span></label>`).join('')
+    + (base.colorId && !STATUSES.some(s => s.id === base.colorId) ? `<label class="pill"><input type="radio" name="status" value="${base.colorId}" checked><span style="--c:${soften(GCOLORS[base.colorId])}">自訂色</span></label>` : '');
   const calSel = !ev && writableCals().length > 1
     ? `<label class="f"><span>放在哪個日曆</span><select name="cal">${writableCals().map(c => `<option value="${esc(c.id)}" ${c.id === S.defaultCal ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : '';
 
@@ -706,13 +750,13 @@ function openCopy(ev) {
     </div></div>`);
   const draw = () => {
     const gs = addDays(view, -view.getDay());
-    let cells = WD.map(w => `<span>${w}</span>`).join('');
+    let cells = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(w => `<span>${w}</span>`).join('');
     for (let i = 0; i < 42; i++) {
       const d = addDays(gs, i), k = ymd(d);
       const cls = [d.getMonth() !== view.getMonth() && 'out', +d === +startOfDay(ev.start) && 'src', picked.has(k) && 'on'].filter(Boolean).join(' ');
       cells += `<button type="button" class="${cls}" data-d="${k}">${d.getDate()}</button>`;
     }
-    $('.mini', m).innerHTML = `<div class="mh"><button type="button" class="btn" data-nav="-1">‹</button><b>${view.getFullYear()} 年 ${view.getMonth() + 1} 月</b><button type="button" class="btn" data-nav="1">›</button></div><div class="mg">${cells}</div>`;
+    $('.mini', m).innerHTML = `<div class="mh"><button type="button" class="btn" data-nav="-1">‹</button><b>${MONTHS[view.getMonth()]} ${view.getFullYear()}</b><button type="button" class="btn" data-nav="1">›</button></div><div class="mg">${cells}</div>`;
     const go = $('[data-act=c-go]', m);
     go.disabled = !picked.size;
     go.textContent = picked.size ? `複製到 ${picked.size} 天` : '選日子';
@@ -751,10 +795,62 @@ function choose(title, msg, buttons) {
 }
 
 /* ═════════ 日曆清單 ═════════ */
+/* ═════════ 月度摘要列 ═════════ */
+function renderSummary() {
+  const el = $('#summary');
+  if (!S.calendars.length) { el.innerHTML = ''; return; }
+  const m0 = S.cursor, m1 = new Date(m0.getFullYear(), m0.getMonth() + 1, 1);
+  const today = startOfDay(new Date());
+  const vis = S.events.filter(e => !S.hidden.has(e.calendarId) && !isRO(e));
+  const inMonth = e => e.start >= m0 && e.start < m1;
+  const tasks = vis.filter(e => !isMeeting(e) && inMonth(e));
+  const done = tasks.filter(e => e.done).length;
+  const late = tasks.filter(e => !e.done && lastDay(e) < today).length;
+  const left = tasks.length - done - late;
+  const todayLeft = vis.filter(e => !isMeeting(e) && !e.done && startOfDay(e.start) <= today && lastDay(e) >= today).length;
+  const meets = vis.filter(e => isMeeting(e) && inMonth(e));
+  const hours = Math.round(meets.reduce((a, e) => a + (e.end - e.start), 0) / 36e5);
+  const isNow = m0.getMonth() === today.getMonth() && m0.getFullYear() === today.getFullYear();
+  const pct = tasks.length ? Math.round(done / tasks.length * 100) : 0;
+  el.innerHTML = `
+    <div class="s"><div class="k">本月完成</div><div class="v">${done}<small>/ ${tasks.length}</small></div><div class="sub">完成率 ${pct}%</div></div>
+    <div class="s"><div class="k">${isNow ? '今天還剩' : '本月未完成'}</div><div class="v ${isNow && !todayLeft ? 'good' : ''}">${isNow ? todayLeft : left + late}<small>項</small></div><div class="sub">${isNow ? (todayLeft ? '加油' : '今天都做完了') : '不含已完成'}</div></div>
+    <div class="s"><div class="k">逾期未完成</div><div class="v ${late ? 'warn' : ''}">${late}<small>項</small></div><div class="sub">${late ? '點日期打開處理' : '沒有拖延'}</div></div>
+    <div class="s"><div class="k">本月會議</div><div class="v">${meets.length}<small>場</small></div><div class="sub">約 ${hours} 小時</div></div>
+    <div class="meter" title="完成 ${done}・逾期 ${late}・待做 ${left}">
+      <i class="m-done" style="flex-grow:${done || 0}"></i><i class="m-late" style="flex-grow:${late || 0}"></i><i class="m-left" style="flex-grow:${left || (tasks.length ? 0 : 1)}"></i>
+    </div>`;
+}
+
+/* ═════════ 色系與深淺色 ═════════ */
+const mq = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const t = localStorage.getItem('mycal-theme') || 'd';
+  let m = localStorage.getItem('mycal-mode') || 'auto';
+  if (m === 'auto') m = mq.matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.mode = m;
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', bg);
+}
+mq.addEventListener?.('change', () => { if ((localStorage.getItem('mycal-mode') || 'auto') === 'auto') applyTheme(); });
+function toggleThemePanel() {
+  const pop = $('#pop');
+  if (pop.dataset.kind === 'theme' && pop.innerHTML) { pop.innerHTML = ''; return; }
+  pop.dataset.kind = 'theme';
+  const t = localStorage.getItem('mycal-theme') || 'd';
+  const m = localStorage.getItem('mycal-mode') || 'auto';
+  pop.innerHTML = `<div class="popover"><h3>色系</h3>
+    <div class="themes">${THEMES.map(x => `<button class="th ${x.id === t ? 'on' : ''}" data-theme-pick="${x.id}"><span class="sws">${x.sw.map(c => `<i style="background:${c}"></i>`).join('')}</span><b>${x.name}</b></button>`).join('')}</div>
+    <h3>深淺色</h3>
+    <div class="modes">${[['light', '淺色'], ['dark', '深色'], ['auto', '跟隨系統']].map(([v, l]) => `<button class="${v === m ? 'on' : ''}" data-mode-pick="${v}">${l}</button>`).join('')}</div></div>`;
+}
+
 function toggleCalendars() {
   const pop = $('#pop');
-  if (pop.innerHTML) { pop.innerHTML = ''; return; }
-  const rows = S.calendars.map(c => `<div class="cal-row" style="--c:${c.color}">
+  if (pop.dataset.kind === 'cal' && pop.innerHTML) { pop.innerHTML = ''; return; }
+  pop.dataset.kind = 'cal';
+  const rows = S.calendars.map(c => `<div class="cal-row" style="--c:${soften(c.color)}">
       <input type="checkbox" data-vis="${esc(c.id)}" ${S.hidden.has(c.id) ? '' : 'checked'}>
       <span class="sw"></span><span class="n">${esc(c.name)}</span>
       ${c.writable ? `<label class="def"><input type="radio" name="defcal" data-def="${esc(c.id)}" ${c.id === S.defaultCal ? 'checked' : ''}>預設</label>` : '<span class="def">唯讀</span>'}
@@ -814,9 +910,10 @@ function toast(msg, actionLabel, action) {
 function go(delta) {
   S.cursor = delta === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1)
     : new Date(S.cursor.getFullYear(), S.cursor.getMonth() + delta, 1);
+  S.dir = delta;
   S.events = [];
   renderGrid(true);
-  reload();
+  reload({ animate: true });
 }
 
 document.addEventListener('click', e => {
@@ -825,7 +922,14 @@ document.addEventListener('click', e => {
   if (act === 'close-modal' && e.target === e.target.closest('.wrap')) return closeModal();
   if (act === 'close-modal-btn') return closeModal();
   if (e.target.closest('#modal, #confirm')) return;
-  if (!e.target.closest('#pop, [data-act=calendars]')) $('#pop').innerHTML = '';
+  if (!e.target.closest('#pop, [data-act=calendars], [data-act=theme]')) $('#pop').innerHTML = '';
+  const tp = e.target.closest('[data-theme-pick]'), mp = e.target.closest('[data-mode-pick]');
+  if (tp || mp) {
+    if (tp) localStorage.setItem('mycal-theme', tp.dataset.themePick);
+    if (mp) localStorage.setItem('mycal-mode', mp.dataset.modePick);
+    applyTheme(); $('#pop').innerHTML = ''; toggleThemePanel();
+    return;
+  }
 
   switch (act) {
     case 'prev': return go(-1);
@@ -835,6 +939,7 @@ document.addEventListener('click', e => {
     case 'sync': reload(); fetchUpcoming(); return toast('已重新同步');
     case 'notify': return toggleNotify();
     case 'calendars': return toggleCalendars();
+    case 'theme': return toggleThemePanel();
     case 'today-panel': if (S.cursor.getMonth() !== new Date().getMonth()) go(0); return openDay(ymd(new Date()));
     case 'close-drawer': return closeDrawer();
   }
@@ -961,6 +1066,7 @@ function waitForGoogle() {
 }
 
 async function start() {
+  applyTheme();
   renderTitle();
   if (S.mode === 'demo') {
     S.store = new DemoStore();
