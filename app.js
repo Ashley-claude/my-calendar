@@ -662,9 +662,11 @@ function renderWeek(animate = false) {
         ? `<div class="ev-tm"><span>${hm(e.start)}</span><span>${hm(e.end)}</span></div>`
         : `<span class="ev-in">${hm(e.start)}</span>`;
       const chk = meet || ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>';
+      const rs = meet || ro ? '' : '<div class="ev-rs" title="拖這裡改長度"></div>';
+      if (!meet && !ro) cls.push('dg');
       cards += `<div class="${cls.join(' ')}" data-key="${esc(e.key)}" title="${esc(hm(e.start) + '–' + hm(e.end) + ' ' + e.title)}"
         style="top:${m0 / 60 * HOUR + 1}px;height:${h}px;left:calc(${p.col / p.n * 100}% + 3px);width:calc(${100 / p.n}% - 6px);--c:${colorOf(e)}">
-        ${chk}<div class="ev-t">${esc(e.title)}</div>${tm}</div>`;
+        ${chk}<div class="ev-t">${esc(e.title)}</div>${tm}${rs}</div>`;
     }
     const isToday = +d === +today;
     const now = new Date();
@@ -695,6 +697,77 @@ function renderWeek(animate = false) {
     S.scrolled = ymd(S.weekStart);
   }
 }
+
+/* ═════════ 週檢視拖曳：拖卡片改時間／換天，拖下緣改長度（滑鼠；手機用點開編輯） ═════════ */
+let wdrag = null;
+function dragLabel(card, text) {
+  let l = card.querySelector('.ev-drag');
+  if (!l) { l = document.createElement('div'); l.className = 'ev-drag'; card.appendChild(l); }
+  l.textContent = text;
+}
+function wdragTimes(d) {
+  const ev = d.ev;
+  if (d.mode === 'move') {
+    const s = addDays(new Date(+ev.start + d.dMin * 6e4), d.dCol);
+    return { s, e: new Date(+s + (ev.end - ev.start)) };
+  }
+  return { s: ev.start, e: new Date(+ev.end + d.dMin * 6e4) };
+}
+$('#grid').addEventListener('pointerdown', e => {
+  if (S.view !== 'week' || e.button !== 0 || e.pointerType === 'touch') return;
+  const card = e.target.closest('.ev.dg');
+  if (!card || e.target.closest('.chk')) return;
+  const ev = findEv(card.dataset.key);
+  if (!ev) return;
+  const col = card.closest('.wv-col');
+  const cols = [...$('#grid').querySelectorAll('.wv-col')];
+  const startMin = (ev.start - startOfDay(ev.start)) / 6e4;
+  const endMin = (ev.end - startOfDay(ev.start)) / 6e4;
+  wdrag = {
+    card, ev, mode: e.target.closest('.ev-rs') ? 'resize' : 'move',
+    x0: e.clientX, y0: e.clientY, colW: col.getBoundingClientRect().width, colIdx: cols.indexOf(col),
+    h0: parseFloat(card.style.height), dCol: 0, dMin: 0, moved: false,
+    minMin: -startMin, maxMin: 1440 - endMin, durMin: endMin - startMin,
+  };
+  card.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+$('#grid').addEventListener('pointermove', e => {
+  const d = wdrag;
+  if (!d) return;
+  const dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+  if (!d.moved && Math.hypot(dx, dy) < 5) return;
+  d.moved = true;
+  d.card.classList.add('ev-dragging');
+  let dMin = Math.round(dy / (HOUR / 4)) * 15;
+  if (d.mode === 'move') {
+    dMin = Math.max(d.minMin, Math.min(d.maxMin, dMin));          // 不跑出當天
+    d.dCol = Math.max(-d.colIdx, Math.min(6 - d.colIdx, Math.round(dx / d.colW)));
+    d.dMin = dMin;
+    d.card.style.transform = `translate(${d.dCol * d.colW}px, ${dMin / 60 * HOUR}px)`;
+  } else {
+    dMin = Math.max(15 - d.durMin, Math.min(d.maxMin, dMin));     // 至少 15 分鐘
+    d.dMin = dMin;
+    d.card.style.height = Math.max(22, (d.durMin + dMin) / 60 * HOUR - 3) + 'px';
+  }
+  const t = wdragTimes(d);
+  dragLabel(d.card, `${d.dCol ? `${md(t.s)} ` : ''}${hm(t.s)}–${hm(t.e)}`);
+});
+async function endWdrag(cancel) {
+  const d = wdrag;
+  wdrag = null;
+  if (!d || !d.moved) return;
+  S.suppressClick = true;
+  setTimeout(() => { S.suppressClick = false; }, 300);
+  if (cancel || (!d.dCol && !d.dMin)) return renderGrid();
+  const { s, e } = wdragTimes(d);
+  const ev = d.ev;
+  ev.start = s; ev.end = e;                     // 先畫在新位置，手感即時
+  renderGrid();
+  await run(() => S.store.patch(ev.calendarId, ev.id, gTimes(false, s, e)), `已改到 ${md(s)}（${WD[s.getDay()]}）${hm(s)}–${hm(e)}`);
+}
+$('#grid').addEventListener('pointerup', () => endWdrag(false));
+$('#grid').addEventListener('pointercancel', () => endWdrag(true));
 
 /* ═════════ 讀取 ═════════ */
 async function reload({ animate = false } = {}) {
@@ -1310,6 +1383,7 @@ function go(delta) {
 }
 
 document.addEventListener('click', e => {
+  if (S.suppressClick) { S.suppressClick = false; return; }   // 剛拖完，不要當成點擊
   const act = e.target.closest('[data-act]')?.dataset.act;
   // 彈窗：點背景或取消才關
   if (act === 'close-modal' && e.target === e.target.closest('.wrap')) return closeModal();
