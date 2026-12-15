@@ -787,3 +787,13 @@ body.widget a.x { display: grid; place-items: center; text-decoration: none; fon
 }
 body.widget .ag .del { opacity: 0; }
 body.widget .ag:hover .del { opacity: 1; }
+
+/* 自然語言預覽 */
+.quick { flex-wrap: wrap; }
+.quick .nlp {
+  width: 100%; margin-top: 8px; padding: 7px 12px; border-radius: 10px; font-size: 12px; color: var(--mute);
+  background: color-mix(in oklab, var(--accent) 8%, transparent); display: flex; gap: 8px; align-items: baseline;
+  animation: rise .2s ease-out both;
+}
+.quick .nlp b { color: var(--accent); font-weight: 500; font-family: var(--disp); }
+.quick .nlp i { font-style: normal; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

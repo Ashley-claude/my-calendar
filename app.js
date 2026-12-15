@@ -711,20 +711,100 @@ async function deleteEv(ev) {
   return true;
 }
 
-function parseQuick(text) {
-  const m = text.match(/^(\d{1,2})[:：](\d{2})\s*(.+)$/);
-  if (m && +m[1] < 24 && +m[2] < 60) return { time: `${pad(m[1])}:${m[2]}`, title: m[3].trim() };
-  return { time: null, title: text.trim() };
+/* ═════════ 自然語言新增：「明天下午三點 開會」「下週五 交週報」「12/20 10:00-11:30 面試」 ═════════ */
+const CN_NUM = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+function cnToNum(t) {                       // 「十二」「二十」「三」→ 數字；阿拉伯數字照用
+  if (/^\d+$/.test(t)) return +t;
+  if (t === '十') return 10;
+  if (t.length === 2 && t[0] === '十') return 10 + CN_NUM[t[1]];
+  if (t.length === 2 && t[1] === '十') return CN_NUM[t[0]] * 10;
+  if (t.length === 3 && t[1] === '十') return CN_NUM[t[0]] * 10 + CN_NUM[t[2]];
+  return CN_NUM[t] ?? NaN;
 }
+const WD_MAP = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
+const NUM = '(\\d{1,2}|[零〇一二兩三四五六七八九十]{1,3})';
+
+function parseNL(text, base) {
+  let t = ' ' + text.trim() + ' ';
+  const today = startOfDay(new Date());
+  let date = null, time = null, endTime = null;
+  const take = (re, fn) => { const m = t.match(re); if (!m) return false; fn(m); t = t.replace(m[0], ' '); return true; };
+
+  // ── 日期 ──
+  take(/大後天/, () => { date = addDays(today, 3); }) ||
+  take(/後天/, () => { date = addDays(today, 2); }) ||
+  take(/明天|明日/, () => { date = addDays(today, 1); }) ||
+  take(/今天|今日|今晚/, () => { date = today; }) ||
+  take(new RegExp(NUM + '\\s*天後'), m => { date = addDays(today, cnToNum(m[1])); }) ||
+  take(/(下下|下|這|本)?\s*(?:週|周|星期|禮拜)([一二三四五六日天])/, m => {
+    const target = WD_MAP[m[2]];
+    const ws = addDays(today, -today.getDay());          // 本週日
+    const weekShift = m[1] === '下下' ? 14 : m[1] === '下' ? 7 : 0;
+    let d = addDays(ws, target + weekShift);
+    if (!m[1] && d < today) d = addDays(d, 7);           // 只說「週五」且已過 → 下週五
+    date = d;
+  }) ||
+  take(/(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*[日號]?/, m => {
+    let d = new Date(today.getFullYear(), +m[1] - 1, +m[2]);
+    if (d < addDays(today, -60)) d = new Date(today.getFullYear() + 1, +m[1] - 1, +m[2]);   // 已過很久 → 明年
+    date = d;
+  }) ||
+  take(new RegExp(NUM + '\\s*[號日](?![本])'), m => {
+    const n = cnToNum(m[1]);
+    if (n >= 1 && n <= 31) {
+      let d = new Date(today.getFullYear(), today.getMonth(), n);
+      if (d < today) d = new Date(today.getFullYear(), today.getMonth() + 1, n);
+      date = d;
+    }
+  });
+
+  // ── 時間（可含結束時間：3點到5點、10:00-11:30）──
+  const period = '(早上|上午|中午|下午|晚上|傍晚|凌晨)?';
+  const clock = NUM + '\\s*(?:[:：]\\s*(\\d{2})|點\\s*(半|' + NUM + '\\s*分?)?)';
+  const toHM = (p, h, mm, half, mm2) => {
+    let H = cnToNum(h);
+    let M = mm ? +mm : half === '半' ? 30 : mm2 ? cnToNum(mm2) : 0;
+    if (isNaN(H) || H > 24 || isNaN(M) || M > 59) return null;
+    if ((p === '下午' || p === '晚上' || p === '傍晚') && H < 12) H += 12;
+    else if (!p && H >= 1 && H <= 7) H += 12;              // 沒說上午下午：1–7 點當作下午（工作時間）
+    if (p === '中午' && H < 6) H += 12;
+    if (p === '凌晨' && H === 12) H = 0;
+    return `${pad(H % 24)}:${pad(M)}`;
+  };
+  take(new RegExp(period + '\\s*' + clock + '(?:\\s*(?:到|至|~|-|–|—)\\s*' + period + '\\s*' + clock + ')?'), m => {
+    time = toHM(m[1], m[2], m[3], m[4], m[5]);
+    if (m[7]) {
+      endTime = toHM(m[6] || m[1], m[7], m[8], m[9], m[10]);
+      if (endTime && time && endTime <= time && !m[6] && +endTime.slice(0, 2) < 12) {   // 「下午3點到5點」→ 17:00
+        endTime = `${pad(+endTime.slice(0, 2) + 12)}${endTime.slice(2)}`;
+      }
+    }
+  });
+
+  const title = t.replace(/\s+/g, ' ').trim();
+  return { date: date || base, explicitDate: !!date, time, endTime, title };
+}
+
+function describeNL(r) {                     // 給輸入框下方的預覽用
+  const d = r.date;
+  const parts = [`${md(d)}（${WD[d.getDay()]}）`];
+  parts.push(r.time ? (r.endTime ? `${r.time}–${r.endTime}` : r.time) : '全天');
+  return parts.join(' · ');
+}
+
 async function quickAdd(dateStr, text, personal = false) {
-  const { time, title } = parseQuick(text);
-  if (!title) return;
-  const d = parseYmd(dateStr);
+  const r = parseNL(text, parseYmd(dateStr));
+  if (!r.title) return;
   let body;
-  if (time) { const s = withTime(d, time); body = { summary: title, ...gTimes(false, s, new Date(+s + 36e5)) }; }
-  else body = { summary: title, ...gTimes(true, d, addDays(d, 1)) };
+  if (r.time) {
+    const s = withTime(r.date, r.time);
+    let e = r.endTime ? withTime(r.date, r.endTime) : new Date(+s + 36e5);
+    if (e <= s) e = new Date(+s + 36e5);
+    body = { summary: r.title, ...gTimes(false, s, e) };
+  } else body = { summary: r.title, ...gTimes(true, r.date, addDays(r.date, 1)) };
   body.colorId = personal ? PERSONAL : WORK;
-  await run(() => S.store.create(S.defaultCal, body));
+  const other = ymd(r.date) !== dateStr;
+  await run(() => S.store.create(S.defaultCal, body), other ? `已新增到 ${md(r.date)}（${WD[r.date.getDay()]}）` : null);
 }
 
 /* ═════════ 當日抽屜 ═════════ */
@@ -819,8 +899,9 @@ function renderDrawer() {
     </header>
     <form class="quick" data-date="${S.openDay}">
       <button type="button" class="kt ${pv ? 'pv' : ''}" data-kind-toggle title="點一下切換工作／私人">${pv ? '私人' : '工作'}</button>
-      <input name="q" placeholder="${pv ? '新增私人待辦，例：19:00 瑜伽課' : '新增工作待辦，例：14:00 交週報'}" autocomplete="off" enterkeyhint="done" value="${esc(keep)}">
+      <input name="q" placeholder="${pv ? '新增私人待辦，例：週六早上10點 瑜伽' : '新增工作待辦，例：明天下午3點 開會'}" autocomplete="off" enterkeyhint="done" value="${esc(keep)}">
       <kbd>↵</kbd>
+      <div class="nlp" hidden></div>
     </form>
     <ul class="list">${list}</ul>`;
   if (keep) $('#sheet .quick input').focus();
@@ -1200,6 +1281,7 @@ document.addEventListener('submit', e => {
   const input = f.q;
   const v = input.value;
   input.value = '';
+  const nb = f.querySelector('.nlp'); if (nb) nb.hidden = true;
   quickAdd(f.dataset.date, v, S.quickKind === 'pv');
 });
 document.addEventListener('click', e => {        // 工作／私人切換、展開已完成
@@ -1210,8 +1292,19 @@ document.addEventListener('click', e => {        // 工作／私人切換、展�
   const pv = S.quickKind === 'pv', f = k.closest('.quick');
   k.textContent = pv ? '私人' : '工作';
   k.classList.toggle('pv', pv);
-  f.q.placeholder = pv ? '新增私人待辦，例：19:00 瑜伽課' : '新增工作待辦，例：14:00 交週報';
+  f.q.placeholder = pv ? '新增私人待辦，例：週六早上10點 瑜伽' : '新增工作待辦，例：明天下午3點 開會';
   f.q.focus();
+});
+
+// 打字時即時顯示「會排到哪天幾點」
+document.addEventListener('input', e => {
+  const f = e.target.closest?.('.quick');
+  if (!f || e.target.name !== 'q') return;
+  const box = f.querySelector('.nlp');
+  const r = parseNL(e.target.value, parseYmd(f.dataset.date));
+  if (!e.target.value.trim() || (!r.explicitDate && !r.time)) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = `<span>→</span> <b>${esc(describeNL(r))}</b> <i>${esc(r.title || '（還沒有標題）')}</i>`;
 });
 
 document.addEventListener('keydown', e => {
