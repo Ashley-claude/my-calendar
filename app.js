@@ -196,13 +196,15 @@ class DemoStore {
         day(-6, '寫週報', 'work', { colorId: '7', recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=FR'] }),
         day(5, '設計素材', 'work', { colorId: '3' }),
         day(-4, '家庭聚餐', 'life', { colorId: '2' }),
+        day(4, '示範節日', 'holiday'),
       ],
     };
   }
   async listCalendars() {
     return [
       { id: 'work', name: '工作', color: '#5b7fa6', writable: true, primary: true },
-      { id: 'life', name: '生活', color: '#6f8f5f', writable: true, primary: false },
+      { id: 'life', name: 'me@company.com', color: '#8e6fc0', writable: true, primary: false },
+      { id: 'holiday', name: '節日', color: '#2e8b57', writable: false, primary: false },
     ];
   }
   async listEvents(calIds, min, max) {
@@ -296,6 +298,25 @@ const calColor = ev => calById(ev.calendarId)?.color || '#5b7fa6';
 const colorOf = ev => (ev.colorId && GCOLORS[ev.colorId]) || calColor(ev);
 const findEv = key => S.events.find(e => e.key === key);
 const writableCals = () => S.calendars.filter(c => c.writable);
+const isRO = ev => calById(ev.calendarId)?.writable === false;   // 唯讀（例如節日）
+// 標題列按鈕的短名稱：自己的主日曆 = 私人；公司網域的信箱 = 公司
+function shortName(c) {
+  if (c.primary) return '私人';
+  if (c.name.includes('@') && !/@gmail\.com$/i.test(c.name)) return '公司';
+  return c.name.length > 6 ? c.name.slice(0, 6) + '…' : c.name;
+}
+function renderChips() {
+  $('#chips').innerHTML = writableCals().length < 2 ? '' : writableCals().map(c =>
+    `<button class="chip ${S.hidden.has(c.id) ? 'off' : ''}" data-chip="${esc(c.id)}" style="--c:${c.color}" title="${esc(c.name)}（點一下開／關）">${esc(shortName(c))}</button>`).join('');
+}
+function toggleCal(id) {
+  S.hidden.has(id) ? S.hidden.delete(id) : S.hidden.add(id);
+  localStorage.setItem(LS.hidden, JSON.stringify([...S.hidden]));
+  renderChips(); renderGrid();
+  if (S.openDay) renderDrawer();
+  const c = calById(id);
+  toast(`${shortName(c)}日曆已${S.hidden.has(id) ? '隱藏' : '顯示'}`);
+}
 
 /* ═════════ 月曆畫面 ═════════ */
 function weeksOf(cursor) {
@@ -370,13 +391,16 @@ function renderGrid(animate = false) {
     for (const it of items) {
       if (it.lane >= visible) continue;
       const e = it.e;
+      const ro = isRO(e);
       const cls = ['bar'];
+      if (ro) cls.push('ro');
       if (e.done) cls.push('done');
       if (startOfDay(e.start) < ws) cls.push('cl');
       if (lastDay(e) >= we) cls.push('cr');
       const tm = !e.allDay && it.c0 === it.c1 ? `<span class="tm">${hm(e.start)}</span>` : '';
       const src = e.colorId ? `;--src:${calColor(e)}` : '';
-      bars += `<div class="${cls.join(' ')}" draggable="true" data-key="${esc(e.key)}" title="${esc(e.title)}" style="grid-column:${it.c0 + 1}/${it.c1 + 2};grid-row:${it.lane + 2};--c:${colorOf(e)}${src}"><button class="chk" data-act="toggle" aria-label="完成"></button><span class="t">${esc(e.title)}</span>${tm}</div>`;
+      const chk = ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>';
+      bars += `<div class="${cls.join(' ')}" draggable="${!ro}" data-key="${esc(e.key)}" title="${esc(e.title)}" style="grid-column:${it.c0 + 1}/${it.c1 + 2};grid-row:${it.lane + 2};--c:${colorOf(e)}${src}">${chk}<span class="t">${esc(e.title)}</span>${tm}</div>`;
     }
     for (let c = 0; c < 7; c++) {
       if (hiddenPerDay[c]) bars += `<button class="more" data-date="${ymd(addDays(ws, c))}" style="grid-column:${c + 1};grid-row:${visible + 2}">還有 ${hiddenPerDay[c]} 項</button>`;
@@ -505,15 +529,16 @@ function renderDrawer() {
   const rows = evs.map((e, i) => {
     const st = statusOf(e.colorId);
     const tm = e.allDay ? (dayDiff(e.start, lastDay(e)) ? `${md(e.start)}–${md(lastDay(e))}` : '') : hm(e.start);
-    return `<li class="row ${e.done ? 'done' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${i * 30}ms">
-      <button class="chk" data-act="toggle" aria-label="完成"></button>
+    const ro = isRO(e);
+    return `<li class="row ${e.done ? 'done' : ''} ${ro ? 'ro' : ''}" data-key="${esc(e.key)}" style="--c:${colorOf(e)};animation-delay:${i * 30}ms">
+      ${ro ? '' : '<button class="chk" data-act="toggle" aria-label="完成"></button>'}
       <span class="dot"></span>
       <span class="t">${esc(e.title)}${e.recurringEventId ? ' <span class="src">↻</span>' : ''}</span>
       <span class="meta">
         ${e.colorId ? `<span class="tag">${esc(st.label)}</span>` : ''}
         ${multi ? `<span class="src">${esc(calById(e.calendarId)?.name || '')}</span>` : ''}
         ${tm ? `<span class="tm">${tm}</span>` : ''}
-        <button class="del" data-act="del" title="刪除"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+        ${ro ? '<span class="ro-tag">唯讀</span>' : `<button class="del" data-act="del" title="刪除"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`}
       </span></li>`;
   }).join('');
   $('#sheet').innerHTML = `
@@ -706,7 +731,7 @@ function toggleCalendars() {
 }
 $('#pop').addEventListener('change', e => {
   const v = e.target.dataset.vis, d = e.target.dataset.def;
-  if (v) { e.target.checked ? S.hidden.delete(v) : S.hidden.add(v); localStorage.setItem(LS.hidden, JSON.stringify([...S.hidden])); renderGrid(); }
+  if (v) { e.target.checked ? S.hidden.delete(v) : S.hidden.add(v); localStorage.setItem(LS.hidden, JSON.stringify([...S.hidden])); renderGrid(); renderChips(); }
   if (d) { S.defaultCal = d; localStorage.setItem(LS.def, d); }
 });
 
@@ -781,10 +806,16 @@ document.addEventListener('click', e => {
     case 'today-panel': if (S.cursor.getMonth() !== new Date().getMonth()) go(0); return openDay(ymd(new Date()));
     case 'close-drawer': return closeDrawer();
   }
+  const chip = e.target.closest('[data-chip]');
+  if (chip) return toggleCal(chip.dataset.chip);
   const keyEl = e.target.closest('[data-key]');
   if (keyEl) {
     const ev = findEv(keyEl.dataset.key);
     if (!ev) return;
+    if (isRO(ev)) {                          // 唯讀（節日）：不能打勾、刪除、編輯，點了就打開那天
+      if (keyEl.classList.contains('bar')) openDay(ymd(startOfDay(ev.start)));
+      return;
+    }
     if (act === 'toggle') return toggleDone(ev);
     if (act === 'del') return deleteEv(ev);
     return openEditor({ ev });
@@ -876,6 +907,7 @@ async function boot() {
   try { S.calendars = await S.store.listCalendars(); } catch (err) { return handleErr(err); }
   const w = writableCals();
   if (!w.some(c => c.id === S.defaultCal)) S.defaultCal = (w.find(c => c.primary) || w[0])?.id || null;
+  renderChips();
   renderGrid(true);
   await reload({ animate: false });
   paintBell();
