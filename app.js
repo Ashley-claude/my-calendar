@@ -908,7 +908,8 @@ async function reload({ animate = false } = {}) {
     if (seq !== S.seq) return;
     S.events = evs;
     saveCache();
-    if (!S.odAt || Date.now() - S.odAt > 12e4) { S.odAt = Date.now(); fetchOverdue(); }
+    syncOverdue();                        // 畫面範圍內的改動立刻反映到逾期清單
+    if (S.odDirty || !S.odAt || Date.now() - S.odAt > 12e4) { S.odDirty = false; S.odAt = Date.now(); fetchOverdue(); }
     renderGrid(animate);
     if (S.openDay) renderDrawer();
   } catch (err) {
@@ -940,6 +941,7 @@ function handleErr(err) {
 
 /* ═════════ 動作 ═════════ */
 async function run(fn, okMsg) {
+  S.odDirty = true;
   try { await fn(); if (okMsg) toast(okMsg); } catch (err) { handleErr(err); }
   await reload();
 }
@@ -954,6 +956,7 @@ async function toggleDone(ev) {
   }
   renderGrid(); if (S.openDay) renderDrawer();
   S.just = S.cheer = null;
+  S.odDirty = true; syncOverdue();
   try {
     await S.store.patch(ev.calendarId, ev.id, { summary: sumOf(ev) });
   } catch (err) { handleErr(err); }
@@ -1108,6 +1111,15 @@ function openDay(dateStr) {
   $('#drawer').classList.add('open');
   setTimeout(() => $('#sheet .quick input')?.focus(), 250);
 }
+/* 手機：當天清單整頁展開／收回月曆 */
+function setDayFull(on, dateStr) {
+  S.dayFull = on;
+  document.body.classList.toggle('day-full', on);
+  $('[data-act=today-panel]')?.classList.toggle('on', on);
+  if (dateStr) S.openDay = dateStr;
+  renderGrid(); renderDrawer();
+  $('#inline').scrollTop = 0;
+}
 function closeDrawer() { if (WIDGET || useInline()) return; $('#drawer').classList.remove('open'); S.openDay = null; document.activeElement?.blur?.(); }
 function ensureInlineDay() {                   // 手機月檢視一定有選一天：本月就選今天，不然選 1 號
   if (!useInline()) return;
@@ -1194,7 +1206,8 @@ function renderDrawer() {
   host.innerHTML = inline ? `
     <header class="ih">
       <div><span class="wd">${WDE[d.getDay()]}</span><span class="dm">${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}</span></div>
-      ${total ? ring : ''}
+      <div class="ihr">${total ? ring : ''}<button class="ifull" data-act="day-full" aria-label="${S.dayFull ? '收合回月曆' : '展開整頁'}" title="${S.dayFull ? '收合回月曆' : '展開整頁'}">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${S.dayFull ? '<path d="m6 9 6 6 6-6"/>' : '<path d="m6 15 6-6 6 6"/>'}</svg></button></div>
     </header>
     <form class="quick" data-date="${S.openDay}">
       <button type="button" class="kt ${S.quickKind || 'work'}" data-kind-toggle title="點一下切換：工作 → 私人 → 公告">${KINDS[S.quickKind || 'work'][0]}</button>
@@ -1425,10 +1438,25 @@ async function fetchOverdue() {
   try {
     const ids = writableCals().map(c => c.id);
     const list = await S.store.listEvents(ids, addDays(t, -30), t);
-    S.overdue = list.filter(e => isTask(e) && !e.done && !S.hidden.has(e.calendarId) && lastDay(e) < t)
-      .sort((a, b) => a.start - b.start);
+    S.overdue = list.filter(e => isOverdue(e, t)).sort((a, b) => a.start - b.start);
   } catch { return; }
-  renderSummary();
+  renderSummary(); renderOverdueList();
+}
+const isOverdue = (e, t) => isTask(e) && !e.done && !S.hidden.has(e.calendarId) && lastDay(e) < t && e.start >= addDays(t, -30);
+/* 用剛抓到的畫面資料更新逾期清單：在別處打勾、改期、刪除，清單馬上跟著變 */
+function syncOverdue() {
+  if (!S.overdue || WIDGET) return;
+  const t = startOfDay(new Date());
+  const { from, to } = rangeOf();
+  const inRange = e => e.start >= from && e.start < to;
+  const fresh = S.events.filter(e => isOverdue(e, t));
+  const keys = new Set(fresh.map(e => e.key));
+  const next = S.overdue.filter(e => !inRange(e) && !keys.has(e.key)).concat(fresh)
+    .sort((a, b) => a.start - b.start);
+  const sig = l => l.map(e => e.key + e.title + +e.start).join();
+  if (sig(next) === sig(S.overdue)) return;
+  S.overdue = next;
+  renderSummary(); renderOverdueList();
 }
 /* 逾期清單：一項一項處理，或全部移到今天 */
 function openOverdue() {                       // 從左側欄滑出
@@ -1661,7 +1689,13 @@ document.addEventListener('click', e => {
       location.hash = 'connect=' + v;      // 交給啟動時的連線連結處理
       return location.reload();
     }
-    case 'today-panel': if (S.cursor.getMonth() !== new Date().getMonth()) go(0); return openDay(ymd(new Date()));
+    case 'today-panel': {
+      if (S.cursor.getMonth() !== new Date().getMonth()) go(0);
+      const t = ymd(new Date());
+      if (useInline()) return setDayFull(!(S.dayFull && S.openDay === t), t);   // 手機：點今天＝整頁展開，再點收合
+      return openDay(t);
+    }
+    case 'day-full': return setDayFull(!S.dayFull, S.openDay);
     case 'close-drawer': return closeDrawer();
   }
   const chip = e.target.closest('[data-chip]');
@@ -1910,7 +1944,7 @@ window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTi
   renderGrid();
 }, 120); });
 // 從手機、Google、AI 改過的東西，回到這頁就會更新
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.store && S.calendars.length) { reload(); fetchUpcoming(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.store && S.calendars.length) { S.odDirty = true; reload(); fetchUpcoming(); } });
 setInterval(() => { if (!document.hidden && S.calendars.length) reload(); }, 2 * 6e4);
 setInterval(fetchUpcoming, 5 * 6e4);
 setInterval(checkNotify, 30e3);

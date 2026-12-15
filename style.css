@@ -1056,3 +1056,20 @@ body.moving .dcell.sel b { box-shadow: none; }
   box-shadow: inset 3px 0 0 color-mix(in oklab, var(--c) 88%, var(--ink)), var(--hl), 0 1px 2px color-mix(in oklab, var(--c) 22%, transparent), 0 4px 12px color-mix(in oklab, var(--c) 12%, transparent);
 }
 .bar.ro { background: color-mix(in oklab, var(--c) 14%, var(--paper)); }
+
+/* 手機：點「今天」把當天清單整頁展開 */
+.ifull { display: none; }
+@media (max-width: 720px) {
+  .inline-day .ihr { display: flex; align-items: center; gap: 10px; }
+  .ifull {
+    display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; border: 1px solid var(--line);
+    background: color-mix(in oklab, var(--paper) 70%, transparent); color: var(--mute); cursor: pointer; box-shadow: var(--hl), var(--e1);
+  }
+  body.day-full[data-view=month]:not(.widget) main > :not(#inline) { display: none; }
+  body.day-full[data-view=month]:not(.widget) .inline-day {
+    border-top: 0; padding-top: env(safe-area-inset-top); animation: rise .35s cubic-bezier(.2, .7, .2, 1) both;
+  }
+  body.day-full .inline-day .ih { padding-top: 20px; }
+  body.day-full .inline-day .ih .wd { font-size: 30px; }
+  body.day-full .ifull { color: var(--accent); }
+}
