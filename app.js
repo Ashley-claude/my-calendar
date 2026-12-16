@@ -260,17 +260,23 @@ class ScriptStore extends GoogleStore {
   }
 }
 const SCRIPT_LS = 'mycal-script';
-function scriptConn() { try { const c = JSON.parse(localStorage.getItem(SCRIPT_LS)); return c && c.u && c.k ? c : null; } catch { return null; } }
+// 只認 Google Apps Script 的網址：別人傳來的假連結不能把日曆改連到他的伺服器
+const okScriptUrl = u => /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(String(u || ''));
+function scriptConn() { try { const c = JSON.parse(localStorage.getItem(SCRIPT_LS)); return c && okScriptUrl(c.u) && c.k ? c : null; } catch { return null; } }
 // 連線連結：…/my-calendar/#connect=<代碼>，打開一次就記住
 function takeConnectLink() {
   const m = location.hash.match(/^#connect=([A-Za-z0-9_-]+)$/);
   if (!m) return false;
-  try {
-    const json = decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))));
-    const c = JSON.parse(json);
-    if (c.u && c.k) localStorage.setItem(SCRIPT_LS, JSON.stringify({ u: c.u, k: c.k }));
-  } catch {}
-  history.replaceState(null, '', location.pathname + location.search);
+  history.replaceState(null, '', location.pathname + location.search);   // 先把代碼從網址拿掉
+  let c;
+  try { c = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch { c = null; }
+  if (!c || !c.k || !okScriptUrl(c.u)) { S.connMsg = '這個連線碼不是你的日曆小幫手，已忽略'; return false; }
+  const cur = scriptConn();
+  if (cur && cur.u === c.u && cur.k === c.k) return false;              // 一樣的，不用動
+  if (cur && !confirm('要換掉目前的日曆連線嗎？\n\n只有在你自己重設過小幫手、拿到新連線碼時才按「確定」。\n如果這個連結是別人傳給你的，請按「取消」。')) {
+    S.connMsg = '已保留原本的連線'; return false;
+  }
+  localStorage.setItem(SCRIPT_LS, JSON.stringify({ u: c.u, k: c.k }));
   return true;
 }
 
@@ -2069,6 +2075,7 @@ async function start() {
     return boot();
   }
   const linked = takeConnectLink();
+  if (S.connMsg) setTimeout(() => toast(S.connMsg), 600);
   const sc = scriptConn();
   if (sc) {                                    // 走小幫手：不需要 Google 登入、不會過期
     S.viaScript = true;

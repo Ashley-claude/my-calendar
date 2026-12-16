@@ -4,7 +4,7 @@
 // 點小工具會打開網頁版日曆。
 
 const APP_URL = "https://ashley-claude.github.io/my-calendar/";
-// 只想顯示某些日曆就把名稱填進來，例如 ["c116616@gmail.com"]；留空 = 全部
+// 只想顯示某些日曆就把名稱填進來，例如 ["我的日曆"]；留空 = 全部
 const ONLY_CALENDARS = [];
 // 不想顯示的日曆（例如生日、節日）
 const SKIP_CALENDARS = ["生日", "Birthdays", "Siri 建議"];
